@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0E1513">
+<title>Éco-conduite</title>
+<meta name="description" content="Appli d'éco-conduite poids lourd : jauges de freinage, accélération, virages et régularité, scores, trajets et défis.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;background:#0E1513;color:#E8F0EC;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+button{font-family:inherit;color:inherit;cursor:pointer}
+.app{max-width:520px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.main{flex:1;padding:18px 16px 24px;display:flex;flex-direction:column;gap:14px}
+.card{background:#16211E;border-radius:18px;padding:16px}
+.muted{color:#9FB3AB}
+.small{font-size:12px}
+.h1{font-size:24px;font-weight:700;margin:0}
+.h2{font-size:16px;font-weight:600;margin:0}
+.big{font-size:34px;font-weight:700;line-height:1.1}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.btn{min-height:52px;border:0;border-radius:14px;font-size:16px;font-weight:700;padding:10px 16px}
+.btn-main{background:#34D399;color:#0E1513}
+.btn-sec{background:#1F2D29;color:#E8F0EC;border:1px solid #2F403B}
+.btn-danger{background:#3A1F22;color:#FCA5A5;border:1px solid #5B2B30}
+.btn-sel{background:#1F3A31;border:1px solid #34D399}
+.pill{display:inline-flex;align-items:center;gap:6px;background:#1F2D29;border-radius:999px;padding:6px 12px;font-size:12px;color:#C9D6D0}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;background:#16211E;border-radius:14px;padding:4px}
+.tab{height:44px;border:0;border-radius:10px;background:transparent;color:#C9D6D0;font-size:15px;font-weight:600}
+.tab.on{background:#34D399;color:#0E1513}
+.nav{position:sticky;bottom:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:#0E1513;border-top:1px solid #24322E;padding:6px 0 calc(10px + env(safe-area-inset-bottom))}
+.nav button{background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 0;font-size:12px;color:#9FB3AB;min-height:52px}
+.nav button.on{color:#6EE7B7}
+.gauge{background:#16211E;border-radius:16px;padding:10px 6px;display:flex;flex-direction:column;align-items:center;gap:1px;border:2px solid #16211E}
+.gauge.alert{border-color:#F87171}
+.bar{height:8px;background:#24322E;border-radius:999px;overflow:hidden}
+.bar>div{height:8px;border-radius:999px}
+.banner{background:#2A2614;border:1px solid #6B5A1E;border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.warn{background:#2B1B1D;border:1px solid #5B2B30;border-radius:14px;padding:12px;font-size:14px;color:#FCA5A5}
+.list-item{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#16211E;border:0;border-radius:14px;padding:12px 14px;min-height:60px}
+.badge{background:#16211E;border-radius:14px;padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+.badge.off{opacity:.45}
+.chart{display:flex;align-items:flex-end;gap:6px;height:140px}
+.chart .c{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:140px;min-width:0}
+.chart .c span{font-size:11px;color:#C9D6D0}
+.chart .c div{width:100%;max-width:32px;border-radius:6px 6px 2px 2px}
+.labels{display:flex;gap:6px}
+.labels span{flex:1;text-align:center;font-size:11px;color:#9FB3AB;min-width:0;overflow:hidden;white-space:nowrap}
+.sep{height:1px;background:#24322E;margin:4px 0}
+.toggle{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px}
+.switch{width:52px;height:30px;border-radius:999px;border:0;background:#2F403B;position:relative;flex-shrink:0}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#C9D6D0;transition:left .2s}
+.switch.on{background:#34D399}.switch.on::after{left:25px;background:#0E1513}
+@media (prefers-reduced-motion: reduce){.switch::after{transition:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <main class="main" id="view" aria-live="polite"></main>
+  <nav class="nav" aria-label="Navigation">
+    <button data-tab="drive" class="on"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 15a9 9 0 1 1 18 0"/><path d="M12 15l4-4"/></svg>Conduite</button>
+    <button data-tab="scores"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 20V10"/><path d="M12 20V4"/><path d="M18 20v-7"/></svg>Scores</button>
+    <button data-tab="trips"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 19c4 0 4-14 8-14s4 14 8 14"/></svg>Trajets</button>
+    <button data-tab="challenges"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.3 5.9.9-4.2 4.1 1 5.8L12 16.4l-5.3 2.7 1-5.8L3.5 9.2l5.9-.9z"/></svg>Défis</button>
+  </nav>
+</div>
+
+<script>
+/* ===== ENGINE START ===== */
+var THRESH = {
+  charge: { brake: [1.0, 2.2], accel: [0.5, 0.9], turn: [1.5, 2.5], regul: [6, 12] },
+  vide:   { brake: [1.3, 2.8], accel: [0.8, 1.3], turn: [1.5, 2.5], regul: [6, 12] }
+};
+var GMAX = { brake: 3.5, accel: 1.5, turn: 3.5, regul: 20 };
+var LABELS = { brake: 'Freinage', accel: 'Accélération', turn: 'Virage', regul: 'Régularité', phone: 'Téléphone manipulé' };
+var WEIGHTS = { brake: [1, 5], accel: [0.5, 4], turn: [1, 4], regul: [1, 1], phone: [3, 3] };
+
+function newTrip(load, now) {
+  return {
+    id: 't' + now, start: now, end: now, km: 0, movingSec: 0, load: load,
+    counts: { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] },
+    events: [], loadChanges: [], maxSpeed: 0, score: 100
+  };
+}
+
+function haversine(a, b) {
+  var R = 6371000, toR = Math.PI / 180;
+  var dLat = (b.lat - a.lat) * toR, dLon = (b.lon - a.lon) * toR;
+  var s = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(a.lat * toR) * Math.cos(b.lat * toR) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+function tripScore(t) {
+  var c = t.counts, P = 0;
+  for (var k in WEIGHTS) { P += c[k][0] * WEIGHTS[k][0] + c[k][1] * WEIGHTS[k][1]; }
+  var km = Math.max(t.km, 15);
+  return Math.max(0, Math.min(100, Math.round(100 - P / km * 100 * 0.7)));
+}
+
+function Engine(opts) {
+  this.opts = opts || {};
+  this.trip = null;
+  this.samples = [];       // {t, v(m/s)}
+  this.speedHist = [];     // {t, kmh}
+  this.last = null;        // last accepted fix
+  this.live = { brake: 0, accel: 0, turn: 0, regul: 0, speedKmh: 0, accuracy: null };
+  this.open = {};          // open events by type
+  this.gyroYaw = null; this.gyroT = 0; this.gravity = null;
+  this.pauseUntil = 0; this.lastPhoneEvt = 0;
+  this.stoppedSince = null; this.lastRegulCheck = 0;
+  this.onEvent = null;
+}
+Engine.prototype.start = function (load, now) { this.trip = newTrip(load, now); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; };
+Engine.prototype.thr = function (type) { return THRESH[this.trip.load === 'vide' ? 'vide' : 'charge'][type]; };
+Engine.prototype.setLoad = function (load, now) { if (!this.trip || this.trip.load === load) return; this.trip.load = load; this.trip.loadChanges.push({ t: now, load: load }); };
+
+Engine.prototype.motion = function (e, now) {
+  // e: {gx,gy,gz (incl. gravity), ra, rb, rg (deg/s)}
+  if (e.gx == null) return;
+  if (!this.gravity) this.gravity = { x: e.gx, y: e.gy, z: e.gz };
+  var k = 0.05;
+  this.gravity.x += (e.gx - this.gravity.x) * k; this.gravity.y += (e.gy - this.gravity.y) * k; this.gravity.z += (e.gz - this.gravity.z) * k;
+  if (e.ra == null) return;
+  var g = this.gravity, gn = Math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z) || 9.81;
+  // rotationRate: alpha = z, beta = x, gamma = y (deg/s)
+  var yaw = (e.rb * g.x + e.rg * g.y + e.ra * g.z) / gn;
+  var mag = Math.sqrt(e.ra * e.ra + e.rb * e.rb + e.rg * e.rg);
+  this.gyroYaw = this.gyroYaw == null ? yaw : this.gyroYaw + (yaw - this.gyroYaw) * 0.2;
+  this.gyroT = now;
+  // Phone handled: strong rotation not explained by the truck turning
+  if (mag - Math.abs(yaw) > 70 && this.trip && this.live.speedKmh > 15) this.phoneHandled(now);
+};
+
+Engine.prototype.phoneHandled = function (now) {
+  this.pauseUntil = now + 5000;
+  this.open = {};
+  if (now - this.lastPhoneEvt > 15000) {
+    this.lastPhoneEvt = now;
+    this.addEvent('phone', 1, 0, now);
+  }
+};
+
+Engine.prototype.addEvent = function (type, level, value, now) {
+  var t = this.trip; if (!t) return;
+  t.counts[type][level]++;
+  if (t.events.length < 250) t.events.push({ t: now, type: type, level: level, value: Math.round(value * 100) / 100, speed: Math.round(this.live.speedKmh) });
+  t.score = tripScore(t);
+  if (this.onEvent) this.onEvent(type, level, value);
+};
+
+Engine.prototype.slope = function (now) {
+  var s = this.samples.filter(function (p) { return now - p.t <= 3200; });
+  if (s.length < 3) return null;
+  var n = s.length, mt = 0, mv = 0, i;
+  for (i = 0; i < n; i++) { mt += s[i].t; mv += s[i].v; }
+  mt /= n; mv /= n;
+  var num = 0, den = 0;
+  for (i = 0; i < n; i++) { num += (s[i].t - mt) * (s[i].v - mv); den += (s[i].t - mt) * (s[i].t - mt); }
+  if (den === 0) return null;
+  return { a: num / den * 1000, vAvg: mv };
+};
+
+Engine.prototype.track = function (type, value, now) {
+  var thr = this.thr(type), ev = this.open[type];
+  if (value >= thr[0]) {
+    if (!ev) { this.open[type] = { since: now, peak: value }; }
+    else if (value > ev.peak) ev.peak = value;
+  } else if (ev && value < thr[0] * 0.7) {
+    delete this.open[type];
+    if (now - ev.since >= 900) this.addEvent(type, ev.peak >= thr[1] ? 1 : 0, ev.peak, now);
+  }
+};
+
+Engine.prototype.gps = function (p, now) {
+  // p: {lat, lon, speed (m/s or null), heading, accuracy, t}
+  var t = this.trip; if (!t) return;
+  this.live.accuracy = p.accuracy;
+  if (p.accuracy != null && p.accuracy > 35) return;
+  var v = p.speed;
+  if (this.last) {
+    var d = haversine(this.last, p), dt = (p.t - this.last.t) / 1000;
+    if (dt <= 0) return;
+    if (v == null || isNaN(v)) v = d / dt;
+    if (d / dt > 45) return; // GPS jump
+    if (v > 0.8 || d > 3) { t.km += d / 1000; }
+    if (v > 1.5) t.movingSec += dt;
+  } else if (v == null || isNaN(v)) { v = 0; }
+  // GPS heading yaw fallback
+  var yawGps = null;
+  if (this.last && p.heading != null && this.last.heading != null && v > 5) {
+    var dh = p.heading - this.last.heading; if (dh > 180) dh -= 360; if (dh < -180) dh += 360;
+    yawGps = dh / ((p.t - this.last.t) / 1000);
+  }
+  this.last = p;
+  var kmh = v * 3.6;
+  this.live.speedKmh = kmh;
+  if (kmh > t.maxSpeed) t.maxSpeed = kmh;
+  t.end = now;
+  this.samples.push({ t: p.t, v: v });
+  this.samples = this.samples.filter(function (s) { return p.t - s.t <= 5000; });
+  this.speedHist.push({ t: p.t, kmh: kmh });
+  this.speedHist = this.speedHist.filter(function (s) { return p.t - s.t <= 60000; });
+
+  // stop detection (for load question)
+  if (kmh < 3) { if (this.stoppedSince == null) this.stoppedSince = now; } else { this.stoppedSince = null; }
+
+  var paused = now < this.pauseUntil;
+  var sl = this.slope(p.t);
+  if (sl && sl.vAvg * 3.6 > 12 && !paused) {
+    var brake = sl.a < 0 ? -sl.a : 0, acc = sl.a > 0 ? sl.a : 0;
+    this.live.brake = brake; this.live.accel = acc;
+    this.track('brake', brake, now); this.track('accel', acc, now);
+  } else { this.live.brake = 0; this.live.accel = 0; if (!paused && sl && sl.vAvg * 3.6 <= 12) { this.closeAll(now, ['brake', 'accel']); } }
+
+  // lateral acceleration = v * yaw rate
+  var yaw = (this.gyroYaw != null && now - this.gyroT < 1500) ? this.gyroYaw : yawGps;
+  if (yaw != null && kmh > 12 && !paused) {
+    var lat = Math.abs(v * yaw * Math.PI / 180);
+    this.live.turn = lat; this.track('turn', lat, now);
+  } else { this.live.turn = 0; }
+
+  // regularity: speed oscillation over the last minute (km/h per min)
+  var h = this.speedHist;
+  if (h.length > 5 && h[h.length - 1].t - h[0].t > 20000) {
+    // average speed over 5-second buckets to remove GPS noise
+    var buckets = [], t0 = h[0].t;
+    h.forEach(function (x) { var bi = Math.floor((x.t - t0) / 5000); (buckets[bi] = buckets[bi] || []).push(x.kmh); });
+    var bv = buckets.filter(Boolean).map(function (b) { return b.reduce(function (s, y) { return s + y; }, 0) / b.length; });
+    var tv = 0; for (var i = 1; i < bv.length; i++) tv += Math.abs(bv[i] - bv[i - 1]);
+    var span = (h[h.length - 1].t - h[0].t) / 60000;
+    var osc = bv.length > 2 ? Math.max(0, tv - Math.abs(bv[bv.length - 1] - bv[0])) / span : 0;
+    this.live.regul = osc;
+    if (now - this.lastRegulCheck >= 60000) {
+      this.lastRegulCheck = now;
+      var avg = h.reduce(function (s, x) { return s + x.kmh; }, 0) / h.length;
+      if (avg > 15) { var thr = this.thr('regul'); if (osc >= thr[1]) this.addEvent('regul', 1, osc, now); }
+    }
+  }
+  t.score = tripScore(t);
+};
+Engine.prototype.closeAll = function (now, types) {
+  var self = this; types.forEach(function (ty) { var ev = self.open[ty]; if (ev) { delete self.open[ty]; var thr = self.thr(ty); if (now - ev.since >= 900) self.addEvent(ty, ev.peak >= thr[1] ? 1 : 0, ev.peak, now); } });
+};
+Engine.prototype.finish = function (now) { this.closeAll(now, ['brake', 'accel', 'turn']); var t = this.trip; t.end = now; t.km = Math.round(t.km * 100) / 100; t.score = tripScore(t); this.trip = null; return t; };
+Engine.prototype.level = function (type, value) {
+  var thr = this.trip ? this.thr(type) : THRESH.charge[type];
+  return value >= thr[1] ? 2 : (value >= thr[0] ? 1 : 0);
+};
+if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore: tripScore, THRESH: THRESH };
+/* ===== ENGINE END ===== */
+</script>
+
+<script>
+(function () {
+  var COLORS = ['#34D399', '#F5B544', '#F87171'];
+  var WORDS = ['Doux', 'Moyen', 'Brusque'];
+  var engine = new Engine();
+  var state = { tab: 'drive', period: 'jour', tripOpen: null, trips: [], demo: false, voice: true, gpsOk: null, gpsErr: '', motionOk: null, wake: null, wakeOk: null, askLoad: false, askedStopAt: null, confirmEnd: false, confirmClear: false, settings: false };
+  var store = { db: null, uid: null };
+  var watchId = null, tick = null, lastSave = 0;
+
+  // ---------- storage ----------
+  function lsGet(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  state.voice = lsGet('eco_voice', true);
+  state.trips = lsGet('eco_trips', []);
+
+  function initDb() {
+    if (!window.claude || !window.claude.use) return;
+    Promise.all([window.claude.use('db'), window.claude.use('user')]).then(function (r) {
+      var db = r[0], user = r[1];
+      if (!db || !user) return;
+      return user.id().then(function (id) {
+        if (!id) return;
+        store.db = db; store.uid = id;
+        return db.collection('data/users/' + id).get().then(function (snap) {
+          if (snap.metadata && snap.metadata.fromCache && snap.docs.length === 0) return;
+          var byId = {}; state.trips.forEach(function (t) { byId[t.id] = t; });
+          snap.docs.forEach(function (d) { var t = d.data(); if (t && t.id && t.id !== 'current') byId[t.id] = JSON.parse(JSON.stringify(t)); });
+          state.trips = Object.keys(byId).map(function (k) { return byId[k]; }).sort(function (a, b) { return a.start - b.start; });
+          lsSet('eco_trips', state.trips);
+          // push local trips that are not in db yet
+          var inDb = {}; snap.docs.forEach(function (d) { inDb[d.id] = true; });
+          state.trips.forEach(function (t) { if (!inDb[t.id]) saveTripDb(t); });
+          render();
+        });
+      });
+    }).catch(function () {});
+  }
+  function saveTripDb(t) { if (!store.db || !store.uid) return; try { store.db.doc('data/users/' + store.uid + '/' + t.id).set(JSON.parse(JSON.stringify(t))).catch(function () {}); } catch (e) {} }
+  function saveTrip(t) {
+    state.trips = state.trips.filter(function (x) { return x.id !== t.id; }); state.trips.push(t);
+    lsSet('eco_trips', state.trips); saveTripDb(t);
+  }
+  function saveCurrent() { if (engine.trip) { lsSet('eco_current', engine.trip); } else { try { localStorage.removeItem('eco_current'); } catch (e) {} } }
+
+  // ---------- voice ----------
+  var lastSpoken = 0;
+  function say(text, force) {
+    if (!state.voice) return;
+    var now = Date.now(); if (!force && now - lastSpoken < 8000) return; lastSpoken = now;
+    try { var u = new SpeechSynthesisUtterance(text); u.lang = 'fr-FR'; u.rate = 1.05; window.speechSynthesis.cancel(); window.speechSynthesis.speak(u); } catch (e) {}
+  }
+  engine.onEvent = function (type, level) {
+    if (type === 'phone') { say('Téléphone en main, mesures en pause'); return; }
+    if (level === 1) say({ brake: 'Freinage brusque', accel: 'Accélération brusque', turn: 'Virage trop rapide', regul: 'Conduite irrégulière' }[type]);
+  };
+
+  // ---------- sensors ----------
+  function onMotion(ev) {
+    var g = ev.accelerationIncludingGravity, r = ev.rotationRate;
+    state.motionOk = true;
+    engine.motion({ gx: g && g.x, gy: g && g.y, gz: g && g.z, ra: r && r.alpha, rb: r && r.beta, rg: r && r.gamma }, Date.now());
+  }
+  function startSensors() {
+    try {
+      if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+        DeviceMotionEvent.requestPermission().then(function (s) { if (s === 'granted') window.addEventListener('devicemotion', onMotion); }).catch(function () {});
+      } else { window.addEventListener('devicemotion', onMotion); }
+    } catch (e) {}
+    setTimeout(function () { if (state.motionOk !== true) state.motionOk = false; }, 4000);
+    if (!navigator.geolocation) { state.gpsOk = false; state.gpsErr = 'Ce navigateur ne donne pas accès au GPS.'; render(); return; }
+    watchId = navigator.geolocation.watchPosition(function (pos) {
+      state.gpsOk = true; state.gpsErr = '';
+      var c = pos.coords;
+      engine.gps({ lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading, accuracy: c.accuracy, t: pos.timestamp || Date.now() }, Date.now());
+    }, function (err) {
+      state.gpsOk = false;
+      state.gpsErr = err && err.code === 1 ? 'Accès à la position refusé. Autorise la localisation pour cette page, puis relance.' : 'GPS indisponible pour le moment (en intérieur ?).';
+      render();
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    requestWake();
+  }
+  function stopSensors() {
+    window.removeEventListener('devicemotion', onMotion);
+    if (watchId != null) { try { navigator.geolocation.clearWatch(watchId); } catch (e) {} watchId = null; }
+    if (state.wake) { try { state.wake.release(); } catch (e) {} state.wake = null; }
+  }
+  function requestWake() {
+    try {
+      if (navigator.wakeLock) navigator.wakeLock.request('screen').then(function (w) { state.wake = w; state.wakeOk = true; }).catch(function () { state.wakeOk = false; });
+      else state.wakeOk = false;
+    } catch (e) { state.wakeOk = false; }
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible' && engine.trip) requestWake(); });
+  // touching the screen while driving counts as phone handling
+  document.addEventListener('touchstart', function () { if (engine.trip && engine.live.speedKmh > 15) engine.phoneHandled(Date.now()); }, { passive: true });
+
+  // ---------- trip control ----------
+  function startTrip(load) {
+    var now = Date.now();
+    engine.start(load, now); state.askedStopAt = null; state.askLoad = false;
+    startSensors();
+    say(load === 'vide' ? 'Trajet démarré, à vide. Bonne route.' : 'Trajet démarré, chargé. Bonne route.', true);
+    tick = setInterval(loop, 1000);
+    render();
+  }
+  function endTrip() {
+    clearInterval(tick); tick = null;
+    var t = engine.finish(Date.now()); stopSensors(); saveCurrent();
+    if (t.km >= 0.3) { saveTrip(t); say('Trajet terminé. Score ' + t.score + '.', true); }
+    state.confirmEnd = false; state.tab = 'trips'; state.tripOpen = t.km >= 0.3 ? t.id : null;
+    render();
+  }
+  function loop() {
+    var now = Date.now();
+    if (engine.stoppedSince && now - engine.stoppedSince > 5 * 60000 && state.askedStopAt !== engine.stoppedSince) {
+      state.askedStopAt = engine.stoppedSince; state.askLoad = true; say('Arrêt prolongé. Ta charge a changé ?', true);
+    }
+    if (now - lastSave > 30000) { lastSave = now; saveCurrent(); }
+    if (state.tab === 'drive') renderDriveLive();
+  }
+  // Resume an interrupted trip (page reload)
+  var cur = lsGet('eco_current', null);
+  if (cur && cur.id && Date.now() - cur.end < 6 * 3600000) { state.resume = cur; } else if (cur) { if (cur.km >= 0.3) saveTrip(cur); try { localStorage.removeItem('eco_current'); } catch (e) {} }
+
+  // ---------- data helpers ----------
+  function dayKey(ts) { var d = new Date(ts); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  function startOfDay(ts) { var d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); }
+  function startOfWeek(ts) { var d = new Date(startOfDay(ts)); var wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return d.getTime(); }
+  function startOfMonth(ts) { var d = new Date(startOfDay(ts)); d.setDate(1); return d.getTime(); }
+  function allTrips() { return state.demo ? demoTrips() : state.trips; }
+  function agg(trips) {
+    var km = 0, sec = 0, w = 0, c = { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] };
+    trips.forEach(function (t) { var k = Math.max(t.km, 0.5); km += t.km; sec += t.movingSec; w += t.score * k; for (var x in c) { c[x][0] += t.counts[x][0]; c[x][1] += t.counts[x][1]; } });
+    var kw = trips.reduce(function (s, t) { return s + Math.max(t.km, 0.5); }, 0);
+    return { km: km, sec: sec, score: trips.length ? Math.round(w / kw) : null, counts: c, n: trips.length };
+  }
+  function byDay(trips) { var m = {}; trips.forEach(function (t) { var k = dayKey(t.start); (m[k] = m[k] || []).push(t); }); return m; }
+  function fmtDur(sec) { var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60); return h ? h + 'h' + (m < 10 ? '0' : '') + m : m + ' min'; }
+  function fmtKm(km) { return km >= 100 ? Math.round(km).toLocaleString('fr-FR') : km.toFixed(1).replace('.', ','); }
+  function fmtTime(ts) { var d = new Date(ts); return d.getHours() + 'h' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); }
+  function fmtDate(ts) { return new Date(ts).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }); }
+  function col(s) { return s == null ? '#9FB3AB' : s >= 80 ? '#34D399' : s >= 65 ? '#F5B544' : '#F87171'; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+  // ---------- challenges ----------
+  function computeProgress(trips) {
+    var days = byDay(trips), keys = Object.keys(days);
+    var dayStats = keys.map(function (k) { var a = agg(days[k]); a.key = k; a.ts = days[k][0].start; return a; }).sort(function (a, b) { return a.ts - b.ts; });
+    var xp = trips.reduce(function (s, t) { return s + Math.round(t.km + Math.max(0, t.score - 50) * Math.min(1, t.km / 20)); }, 0);
+    var level = Math.floor(Math.sqrt(xp / 50)) + 1, nextXp = Math.pow(level, 2) * 50, prevXp = Math.pow(level - 1, 2) * 50;
+    // streak: consecutive days (driven days) with score >= 75 and >= 20 km, ending with last driven day
+    var streak = 0;
+    for (var i = dayStats.length - 1; i >= 0; i--) { var d = dayStats[i]; if (d.km < 20) continue; if (d.score >= 75) streak++; else break; }
+    var bestDay = dayStats.filter(function (d) { return d.km >= 20; }).reduce(function (b, d) { return d.score > b ? d.score : b; }, 0);
+    var totalKm = trips.reduce(function (s, t) { return s + t.km; }, 0);
+    var cleanKm = 0, run = 0; trips.forEach(function (t) { var hard = t.counts.brake[1] + t.counts.accel[1] + t.counts.turn[1]; if (hard === 0) { run += t.km; if (run > cleanKm) cleanKm = run; } else run = 0; });
+    var zeroBrakeDay = dayStats.some(function (d) { return d.km >= 50 && d.counts.brake[1] === 0; });
+    var noPhoneDay = dayStats.some(function (d) { return d.km >= 50 && d.counts.phone[0] + d.counts.phone[1] === 0; });
+    var badges = [
+      { n: 'Premier trajet', d: 'Enregistrer un trajet', ok: trips.length > 0 },
+      { n: '100 km propres', d: '100 km d\u2019affilée sans action brusque', ok: cleanKm >= 100 },
+      { n: 'Pied de velours', d: 'Journée de 50 km+ sans freinage brusque', ok: zeroBrakeDay },
+      { n: 'Mains libres', d: 'Journée de 50 km+ sans toucher au téléphone', ok: noPhoneDay },
+      { n: 'Série de 3', d: '3 jours d\u2019affilée à 75+', ok: streak >= 3 },
+      { n: 'Série de 5', d: '5 jours d\u2019affilée à 75+', ok: streak >= 5 },
+      { n: 'Journée à 90', d: 'Une journée de 20 km+ à 90 ou plus', ok: bestDay >= 90 },
+      { n: '1 000 km', d: '1 000 km enregistrés', ok: totalKm >= 1000 },
+      { n: '10 000 km', d: '10 000 km enregistrés', ok: totalKm >= 10000 }
+    ];
+    var today = dayStats.length && dayStats[dayStats.length - 1].key === dayKey(Date.now()) ? dayStats[dayStats.length - 1] : null;
+    return { xp: xp, level: level, nextXp: nextXp, prevXp: prevXp, streak: streak, bestDay: bestDay, totalKm: totalKm, badges: badges, today: today, cleanKm: cleanKm };
+  }
+
+  // ---------- demo data ----------
+  var demoCache = null;
+  function demoTrips() {
+    if (demoCache) return demoCache;
+    var out = [], now = Date.now(), seed = 7;
+    function rnd() { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; }
+    for (var d = 34; d >= 0; d--) {
+      var day = new Date(startOfDay(now - d * 86400000)); var wd = day.getDay(); if (wd === 0 || wd === 6) continue;
+      var nTrips = 2 + Math.floor(rnd() * 2);
+      for (var j = 0; j < nTrips; j++) {
+        var st = day.getTime() + (5 + j * 4) * 3600000 + Math.floor(rnd() * 3600000);
+        var km = 40 + rnd() * 140, t = newTrip(rnd() > 0.4 ? 'charge' : 'vide', st);
+        t.km = Math.round(km * 10) / 10; t.movingSec = Math.round(km / 62 * 3600); t.end = st + t.movingSec * 1000 + 1200000;
+        var skill = 0.6 + (34 - d) / 34 * 0.4;
+        var types = ['brake', 'accel', 'turn', 'regul', 'phone'];
+        types.forEach(function (ty) {
+          var m = Math.round(rnd() * km / 12 * (1.6 - skill)), b = Math.round(rnd() * km / 40 * (1.5 - skill));
+          if (ty === 'phone') { m = rnd() > 0.8 ? 1 : 0; b = 0; }
+          if (ty === 'regul') { m = 0; }
+          for (var q = 0; q < m + b; q++) t.events.push({ t: st + Math.floor(rnd() * t.movingSec * 1000), type: ty, level: q < m ? 0 : 1, value: ty === 'brake' ? (q < m ? 1.2 + rnd() : 2.4 + rnd()) : ty === 'accel' ? (q < m ? 0.6 + rnd() * 0.3 : 1 + rnd() * 0.4) : ty === 'turn' ? (q < m ? 1.6 + rnd() * 0.8 : 2.6 + rnd() * 0.6) : 13 + rnd() * 5, speed: Math.round(30 + rnd() * 55) });
+          t.counts[ty] = [m, b];
+        });
+        t.events.sort(function (a, b) { return a.t - b.t; });
+        t.score = tripScore(t); t.id = 'demo' + st; t.maxSpeed = 80 + Math.round(rnd() * 10);
+        if (t.end < now) out.push(t);
+      }
+    }
+    demoCache = out; return out;
+  }
+
+  // ---------- rendering ----------
+  var view = document.getElementById('view');
+  function gaugeSvg(type, value) {
+    var max = GMAX[type], thr = engine.trip ? engine.thr(type) : THRESH.charge[type];
+    var cx = 75, cy = 80, r = 52;
+    function pt(th) { var a = th * Math.PI / 180; return (cx + r * Math.sin(a)).toFixed(1) + ' ' + (cy - r * Math.cos(a)).toFixed(1); }
+    function th(v) { return -90 + 180 * Math.min(v, max) / max; }
+    function arc(a, b, c) { return '<path d="M' + pt(a) + ' A' + r + ' ' + r + ' 0 0 1 ' + pt(b) + '" fill="none" stroke="' + c + '" stroke-width="14"/>'; }
+    var a1 = th(thr[0]), a2 = th(thr[1]), ang = th(value);
+    return '<svg width="150" height="90" viewBox="0 0 150 90" aria-hidden="true">' + arc(-90, a1 - 1, COLORS[0]) + arc(a1 + 1, a2 - 1, COLORS[1]) + arc(a2 + 1, 90, COLORS[2]) +
+      '<line x1="75" y1="80" x2="75" y2="30" stroke="#E8F0EC" stroke-width="4" stroke-linecap="round" transform="rotate(' + ang.toFixed(1) + ' 75 80)"/><circle cx="75" cy="80" r="7" fill="#E8F0EC"/></svg>';
+  }
+  function gaugeCard(type) {
+    var v = engine.live[type] || 0, lvl = engine.level(type, v);
+    var unit = type === 'regul' ? ' km/h/min' : ' m/s²';
+    var title = type === 'regul' ? 'Régularité' : type === 'turn' ? 'Virages' : LABELS[type];
+    return '<div class="gauge' + (lvl === 2 ? ' alert' : '') + '" role="img" aria-label="' + title + ' : ' + WORDS[lvl] + '"><span style="font-size:14px;font-weight:600">' + title + '</span>' + gaugeSvg(type, v) +
+      '<span style="font-size:16px;font-weight:700;color:' + COLORS[lvl] + '">' + WORDS[lvl] + '</span><span class="small muted">' + (type === 'regul' ? Math.round(v) : v.toFixed(1).replace('.', ',')) + unit + '</span></div>';
+  }
+
+  function renderDrive() {
+    var t = engine.trip, h = '';
+    if (!t) {
+      if (state.resume) {
+        h += '<div class="banner"><span class="h2">Trajet interrompu</span><span class="small" style="color:#E9D9A6">La page s\u2019est fermée pendant un trajet (' + fmtKm(state.resume.km) + ' km). Tu veux l\u2019enregistrer ?</span><div class="grid2"><button class="btn btn-main" data-act="resume-save">Enregistrer</button><button class="btn btn-sec" data-act="resume-drop">Supprimer</button></div></div>';
+      }
+      h += '<div class="row"><div><span class="small muted">Éco-conduite poids lourd</span><h1 class="h1">Prêt à partir</h1></div><button class="pill" data-act="settings" style="border:0;min-height:44px">Réglages</button></div>';
+      h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Avant de démarrer</span>' +
+        ['Téléphone fixé sur un support (pas posé, pas en main)', 'Écran allumé, branché au chargeur', 'Cette page reste ouverte au premier plan pendant la conduite'].map(function (x) { return '<div style="display:flex;gap:10px;align-items:flex-start;font-size:14px;color:#C9D6D0"><span class="dot" style="background:#34D399;margin-top:6px;flex-shrink:0"></span>' + x + '</div>'; }).join('') + '</div>';
+      h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Tu pars comment ?</span><div class="grid2"><button class="btn btn-main" data-act="start" data-load="charge">Chargé</button><button class="btn btn-main" data-act="start" data-load="vide">À vide</button></div><span class="small muted">L\u2019appli va demander l\u2019accès à ta position et aux capteurs de mouvement : accepte les deux.</span></div>';
+      if (state.gpsErr) h += '<div class="warn">' + esc(state.gpsErr) + '</div>';
+      if (state.settings) h += renderSettings();
+      view.innerHTML = h; return;
+    }
+    h += '<div class="row"><span style="font-size:13px;font-weight:600;letter-spacing:1px" class="muted">MODE CONDUITE</span><span id="st" class="pill"></span></div>';
+    h += '<div id="ask"></div>';
+    h += '<div class="grid2"><div class="card" style="padding:12px 14px"><span class="small muted">Vitesse</span><div class="big"><span id="spd">0</span> <span class="muted" style="font-size:14px">km/h</span></div></div><div class="card" style="padding:12px 14px"><span class="small muted">Score du trajet</span><div class="big" id="sc">100</div></div></div>';
+    h += '<div class="grid2" id="gauges"></div>';
+    h += '<div id="warn"></div>';
+    h += '<div class="grid3"><div class="card" style="padding:10px"><span class="small muted">Distance</span><div style="font-weight:700;font-size:17px" id="km">0</div></div><div class="card" style="padding:10px"><span class="small muted">Durée</span><div style="font-weight:700;font-size:17px" id="dur">0</div></div><div class="card" style="padding:10px"><span class="small muted">Brusques</span><div style="font-weight:700;font-size:17px" id="hard">0</div></div></div>';
+    h += '<div class="grid2"><button class="btn btn-sec" data-act="load" id="loadbtn"></button><button class="btn btn-sec" data-act="voice">' + (state.voice ? 'Voix : oui' : 'Voix : non') + '</button></div>';
+    if (state.confirmEnd) h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Terminer ce trajet ?</span><div class="grid2"><button class="btn btn-danger" data-act="end-yes">Terminer</button><button class="btn btn-sec" data-act="end-no">Continuer</button></div></div>';
+    else h += '<button class="btn btn-danger" data-act="end">Terminer le trajet</button>';
+    view.innerHTML = h; renderDriveLive();
+  }
+  function renderDriveLive() {
+    var t = engine.trip; if (!t) return;
+    var g = document.getElementById('gauges'); if (!g) return;
+    g.innerHTML = ['brake', 'accel', 'turn', 'regul'].map(gaugeCard).join('');
+    document.getElementById('spd').textContent = Math.round(engine.live.speedKmh);
+    var sc = document.getElementById('sc'); sc.textContent = t.score; sc.style.color = col(t.score);
+    document.getElementById('km').textContent = fmtKm(t.km) + ' km';
+    document.getElementById('dur').textContent = fmtDur((Date.now() - t.start) / 1000);
+    document.getElementById('hard').textContent = t.counts.brake[1] + t.counts.accel[1] + t.counts.turn[1];
+    var st = document.getElementById('st');
+    var gpsTxt = state.gpsOk === false ? 'GPS : erreur' : engine.live.accuracy == null ? 'GPS : recherche…' : 'GPS ±' + Math.round(engine.live.accuracy) + ' m';
+    st.innerHTML = '<span class="dot" style="background:' + (state.gpsOk && engine.live.accuracy != null && engine.live.accuracy <= 35 ? '#34D399' : '#F5B544') + '"></span>' + gpsTxt;
+    var stopped = engine.live.speedKmh < 5;
+    var lb = document.getElementById('loadbtn');
+    lb.textContent = (t.load === 'vide' ? 'À vide' : 'Chargé') + (stopped ? ' · changer' : ' · à l\u2019arrêt');
+    lb.disabled = !stopped; lb.style.opacity = stopped ? 1 : 0.5;
+    var ask = document.getElementById('ask');
+    var askHtml = state.askLoad ? '<div class="banner"><span class="h2">Arrêt de plus de 5 min</span><span class="small" style="color:#E9D9A6">Ta charge a changé ? Tu repars comment ?</span><div class="grid2"><button class="btn btn-main" data-act="setload" data-load="charge">Chargé</button><button class="btn btn-main" data-act="setload" data-load="vide">À vide</button></div></div>' : '';
+    if (ask.getAttribute('data-h') !== String(state.askLoad)) { ask.innerHTML = askHtml; ask.setAttribute('data-h', String(state.askLoad)); }
+    var w = [];
+    if (Date.now() < engine.pauseUntil) w.push('Téléphone en mouvement : mesures en pause quelques secondes.');
+    if (state.motionOk === false) w.push('Capteurs de mouvement indisponibles : virages mesurés au GPS seulement.');
+    if (state.gpsErr) w.push(state.gpsErr);
+    if (state.wakeOk === false) w.push('Règle ton téléphone pour que l\u2019écran ne se mette pas en veille.');
+    document.getElementById('warn').innerHTML = w.map(function (x) { return '<div class="warn" style="margin-bottom:8px">' + esc(x) + '</div>'; }).join('');
+  }
+
+  function renderSettings() {
+    var h = '<div class="card" style="display:flex;flex-direction:column;gap:6px"><span class="h2">Réglages</span>';
+    h += '<div class="toggle"><span>Annonces vocales</span><button class="switch' + (state.voice ? ' on' : '') + '" data-act="voice" role="switch" aria-checked="' + state.voice + '" aria-label="Annonces vocales"></button></div>';
+    h += '<div class="toggle"><span>Données de démonstration<br><span class="small muted">Pour voir les écrans avant ton premier trajet</span></span><button class="switch' + (state.demo ? ' on' : '') + '" data-act="demo" role="switch" aria-checked="' + state.demo + '" aria-label="Données de démonstration"></button></div>';
+    h += '<div class="sep"></div><span class="small muted">Seuils actuels (chargé / à vide) : freinage moyen 1,0 / 1,3 m/s², brusque 2,2 / 2,8 · accélération moyenne 0,5 / 0,8, brusque 0,9 / 1,3 · virage moyen 1,5, brusque 2,5.</span>';
+    h += '<span class="small muted">' + (store.db ? 'Trajets sauvegardés dans ton compte.' : 'Trajets sauvegardés sur ce téléphone.') + '</span>';
+    h += '<button class="btn btn-sec" data-act="export">Sauvegarder mes trajets (fichier)</button>';
+    if (state.confirmClear) h +='<div class="grid2"><button class="btn btn-danger" data-act="clear-yes">Tout effacer</button><button class="btn btn-sec" data-act="clear-no">Annuler</button></div>';
+    else h += '<button class="btn btn-sec" data-act="clear">Effacer mes trajets</button>';
+    return h + '</div>';
+  }
+
+  function periodTrips(p) {
+    var now = Date.now(), from = p === 'jour' ? startOfDay(now) : p === 'semaine' ? startOfWeek(now) : startOfMonth(now);
+    return allTrips().filter(function (t) { return t.start >= from; });
+  }
+  function renderScores() {
+    var p = state.period, trips = periodTrips(p), a = agg(trips), h = '';
+    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : 'Tes scores') + '</span><h1 class="h1">Scores</h1></div>';
+    h += '<div class="tabs" role="tablist">' + [['jour', 'Jour'], ['semaine', 'Semaine'], ['mois', 'Mois']].map(function (x) { return '<button role="tab" aria-selected="' + (p === x[0]) + '" class="tab' + (p === x[0] ? ' on' : '') + '" data-act="period" data-p="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>';
+    if (!trips.length) { return h + '<div class="card muted" style="text-align:center;padding:28px 16px">Aucun trajet sur cette période.<br><span class="small">Lance un trajet depuis l\u2019onglet Conduite, ou active les données de démo dans les réglages.</span></div>'; }
+    var circ = 2 * Math.PI * 62, dash = (a.score / 100 * circ).toFixed(1) + ' ' + circ.toFixed(1);
+    h += '<div class="card" style="display:flex;flex-direction:column;align-items:center;gap:8px"><div style="position:relative;width:160px;height:160px"><svg width="160" height="160" viewBox="0 0 160 160" aria-hidden="true"><circle cx="80" cy="80" r="62" fill="none" stroke="#24322E" stroke-width="13"/><circle cx="80" cy="80" r="62" fill="none" stroke="' + col(a.score) + '" stroke-width="13" stroke-linecap="round" stroke-dasharray="' + dash + '" transform="rotate(-90 80 80)"/></svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center"><span style="font-size:48px;font-weight:700;line-height:1">' + a.score + '</span><span class="small muted">sur 100</span></div></div><span style="font-weight:600;color:' + col(a.score) + '">' + (a.score >= 80 ? 'Très bonne conduite' : a.score >= 65 ? 'Bonne conduite, encore de la marge' : 'À améliorer') + '</span></div>';
+    h += '<div class="grid3"><div class="card" style="padding:12px"><span class="small muted">Distance</span><div style="font-weight:700;font-size:18px">' + fmtKm(a.km) + '</div><span class="small muted">km</span></div><div class="card" style="padding:12px"><span class="small muted">Conduite</span><div style="font-weight:700;font-size:18px">' + fmtDur(a.sec) + '</div><span class="small muted">en mouvement</span></div><div class="card" style="padding:12px"><span class="small muted">Trajets</span><div style="font-weight:700;font-size:18px">' + a.n + '</div><span class="small muted">enregistrés</span></div></div>';
+    var per100 = function (n) { return a.km > 0 ? (n / Math.max(a.km, 1) * 100) : 0; };
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Pour 100 km</span>' + ['brake', 'accel', 'turn', 'phone'].map(function (k) {
+      var hard = per100(a.counts[k][1]), mid = per100(a.counts[k][0]);
+      var v = k === 'phone' ? mid + hard : hard, ref = k === 'phone' ? 2 : 3, pct = Math.min(100, v / ref * 100);
+      var c = v === 0 ? '#34D399' : v < ref / 2 ? '#F5B544' : '#F87171';
+      return '<div style="display:flex;flex-direction:column;gap:6px"><div class="row"><span style="font-size:14px;font-weight:500">' + (k === 'phone' ? 'Téléphone manipulé' : LABELS[k] + 's brusques') + '</span><span style="font-weight:700;color:' + c + '">' + v.toFixed(1).replace('.', ',') + '</span></div><div class="bar"><div style="width:' + Math.max(pct, 2) + '%;background:' + c + '"></div></div>' + (k !== 'phone' ? '<span class="small muted">+ ' + mid.toFixed(1).replace('.', ',') + ' moyens</span>' : '') + '</div>';
+    }).join('') + '</div>';
+    // chart
+    var bars = [];
+    if (p === 'jour') bars = trips.slice(-8).map(function (t) { return { l: fmtTime(t.start), v: t.score }; });
+    else if (p === 'semaine') { var ws = startOfWeek(Date.now()); for (var i = 0; i < 7; i++) { var ds = ws + i * 86400000, tt = trips.filter(function (t) { return t.start >= ds && t.start < ds + 86400000; }); bars.push({ l: ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'][i], v: tt.length ? agg(tt).score : null }); } }
+    else { var ms = startOfMonth(Date.now()), byW = {}; trips.forEach(function (t) { var w = startOfWeek(t.start); (byW[w] = byW[w] || []).push(t); }); Object.keys(byW).sort().forEach(function (w) { var d = new Date(+w); bars.push({ l: d.getDate() + '/' + (d.getMonth() + 1), v: agg(byW[w]).score }); }); }
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row"><span class="h2">Évolution</span><span class="small muted">' + (p === 'jour' ? 'par trajet' : p === 'semaine' ? 'par jour' : 'par semaine') + '</span></div><div class="chart">' + bars.map(function (b) { return '<div class="c"><span>' + (b.v == null ? '' : b.v) + '</span><div style="height:' + (b.v == null ? 2 : Math.max(4, (b.v - 30) * 1.6)) + 'px;background:' + (b.v == null ? '#24322E' : col(b.v)) + '"></div></div>'; }).join('') + '</div><div class="labels">' + bars.map(function (b) { return '<span>' + b.l + '</span>'; }).join('') + '</div></div>';
+    // tip
+    var worst = ['brake', 'accel', 'turn', 'phone'].map(function (k) { return { k: k, v: a.counts[k][1] * 3 + a.counts[k][0] }; }).sort(function (x, y) { return y.v - x.v; })[0];
+    var tips = { brake: 'Ce sont tes freinages qui coûtent le plus de points. Regarde plus loin devant et lève le pied plus tôt pour laisser le camion ralentir tout seul.', accel: 'Tes accélérations coûtent le plus de points. Monte en vitesse progressivement, surtout chargé.', turn: 'Tes virages coûtent le plus de points. Ralentis avant le rond-point ou la courbe, pas dedans.', phone: 'Le téléphone en main coûte des points et c\u2019est dangereux : on regarde les scores à l\u2019arrêt.' };
+    h += '<div class="card" style="background:#1C2B27"><span class="h2">Conseil</span><p style="margin:6px 0 0;font-size:14px;line-height:1.5;color:#C9D6D0">' + (worst.v === 0 ? 'Rien à signaler : continue comme ça.' : tips[worst.k]) + '</p></div>';
+    return h;
+  }
+
+  function renderTrips() {
+    var trips = allTrips().slice().sort(function (a, b) { return b.start - a.start; }), h = '';
+    if (state.tripOpen) {
+      var t = trips.filter(function (x) { return x.id === state.tripOpen; })[0];
+      if (t) {
+        h += '<button class="btn btn-sec" data-act="back" style="align-self:flex-start">Retour</button>';
+        h += '<div class="card"><span class="small muted">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + ' → ' + fmtTime(t.end) + ' · ' + (t.load === 'vide' ? 'à vide' : 'chargé') + '</span><div class="row" style="margin-top:6px"><span class="big" style="color:' + col(t.score) + '">' + t.score + '</span><span style="text-align:right"><b>' + fmtKm(t.km) + ' km</b><br><span class="small muted">' + fmtDur(t.movingSec) + ' en mouvement · max ' + Math.round(t.maxSpeed) + ' km/h</span></span></div></div>';
+        h += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><span class="h2">Résumé</span>' + ['brake', 'accel', 'turn', 'regul', 'phone'].map(function (k) { return '<div class="row" style="font-size:14px"><span>' + (k === 'regul' ? 'Minutes irrégulières' : k === 'turn' ? 'Virages' : k === 'phone' ? 'Téléphone manipulé' : LABELS[k] + 's') + '</span><span>' + (k === 'phone' || k === 'regul' ? '<b>' + (t.counts[k][0] + t.counts[k][1]) + '</b>' : '<span style="color:#F5B544">' + t.counts[k][0] + ' moyen' + (k === 'accel' ? 'ne' : '') + (t.counts[k][0] > 1 ? 's' : '') + '</span> · <b style="color:#F87171">' + t.counts[k][1] + ' brusque' + (t.counts[k][1] > 1 ? 's' : '') + '</b>') + '</span></div>'; }).join('') + '</div>';
+        var ev = t.events.slice().sort(function (a, b) { return a.t - b.t; });
+        h += '<div class="card" style="display:flex;flex-direction:column;gap:2px"><span class="h2" style="margin-bottom:8px">Détail (' + ev.length + ')</span>' + (ev.length ? ev.map(function (e) {
+          var lv = e.type === 'phone' ? 1 : e.level, c = lv === 1 ? '#F87171' : '#F5B544';
+          var val = e.type === 'phone' ? '' : e.type === 'regul' ? Math.round(e.value) + ' km/h/min' : String(e.value.toFixed(1)).replace('.', ',') + ' m/s²';
+          return '<div class="row" style="padding:8px 0;border-bottom:1px solid #24322E;font-size:14px"><span style="display:flex;align-items:center;gap:8px"><span class="dot" style="background:' + c + '"></span><span>' + fmtTime(e.t) + ' · ' + LABELS[e.type] + (e.type === 'phone' ? '' : e.type === 'regul' ? ' irrégulière' : ' ' + (e.level ? 'brusque' : (e.type === 'accel' ? 'moyenne' : 'moyen'))) + '</span></span><span class="small muted" style="white-space:nowrap;flex-shrink:0">' + val + (e.speed ? ' · ' + e.speed + ' km/h' : '') + '</span></div>';
+        }).join('') : '<span class="muted small">Aucun événement : trajet parfait.</span>') + '</div>';
+        return h;
+      }
+    }
+    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : trips.length + ' trajet' + (trips.length > 1 ? 's' : '')) + '</span><h1 class="h1">Trajets</h1></div>';
+    if (!trips.length) return h + '<div class="card muted" style="text-align:center;padding:28px 16px">Pas encore de trajet enregistré.</div>';
+    h += trips.slice(0, 60).map(function (t) { var hard = t.counts.brake[1] + t.counts.accel[1] + t.counts.turn[1]; return '<button class="list-item" data-act="open" data-id="' + esc(t.id) + '"><span style="font-size:22px;font-weight:700;width:44px;color:' + col(t.score) + '">' + t.score + '</span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + '</span><span class="small muted">' + fmtKm(t.km) + ' km · ' + fmtDur(t.movingSec) + ' · ' + hard + ' brusque' + (hard > 1 ? 's' : '') + '</span></span><span class="muted" aria-hidden="true">›</span></button>'; }).join('');
+    return h;
+  }
+
+  function renderChallenges() {
+    var trips = allTrips(), pr = computeProgress(trips), h = '';
+    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : 'Ta progression') + '</span><h1 class="h1">Défis</h1></div>';
+    var pct = Math.round((pr.xp - pr.prevXp) / Math.max(1, pr.nextXp - pr.prevXp) * 100);
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row"><span class="h2">Niveau ' + pr.level + '</span><span class="small muted">' + pr.xp + ' / ' + pr.nextXp + ' XP</span></div><div class="bar"><div style="width:' + pct + '%;background:#34D399"></div></div><span class="small muted">Chaque km rapporte 1 XP, et un bon score en rapporte plus.</span></div>';
+    h += '<div class="grid3"><div class="card" style="padding:12px"><span class="small muted">Série</span><div style="font-weight:700;font-size:20px">' + pr.streak + ' j</div><span class="small muted">à 75+</span></div><div class="card" style="padding:12px"><span class="small muted">Record</span><div style="font-weight:700;font-size:20px">' + (pr.bestDay || '–') + '</div><span class="small muted">meilleure journée</span></div><div class="card" style="padding:12px"><span class="small muted">Total</span><div style="font-weight:700;font-size:20px">' + fmtKm(pr.totalKm) + '</div><span class="small muted">km</span></div></div>';
+    var td = pr.today, brakes = td ? td.counts.brake[1] : 0, phones = td ? td.counts.phone[0] + td.counts.phone[1] : 0, kmT = td ? td.km : 0;
+    var ch = [
+      { n: 'Zéro freinage brusque aujourd\u2019hui', p: kmT >= 50 && brakes === 0 ? 1 : brakes > 0 ? 0 : Math.min(1, kmT / 50), s: brakes > 0 ? 'Raté pour aujourd\u2019hui (' + brakes + ')' : kmT >= 50 ? 'Réussi !' : fmtKm(kmT) + ' / 50 km sans freinage brusque' },
+      { n: 'Zéro téléphone en roulant', p: kmT >= 50 && phones === 0 ? 1 : phones > 0 ? 0 : Math.min(1, kmT / 50), s: phones > 0 ? 'Raté pour aujourd\u2019hui' : kmT >= 50 ? 'Réussi !' : fmtKm(kmT) + ' / 50 km' },
+      { n: 'Battre ton record (' + (pr.bestDay || '–') + ')', p: td && pr.bestDay ? Math.min(1, td.score / (pr.bestDay + 1)) : 0, s: td ? 'Aujourd\u2019hui : ' + td.score : 'Pas encore roulé aujourd\u2019hui' },
+      { n: 'Série de 5 jours à 75+', p: Math.min(1, pr.streak / 5), s: pr.streak + ' / 5 jours' }
+    ];
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:14px"><span class="h2">Défis en cours</span>' + ch.map(function (c) { var done = c.p >= 1; return '<div style="display:flex;flex-direction:column;gap:6px"><div class="row"><span style="font-size:14px;font-weight:600">' + c.n + '</span>' + (done ? '<span style="color:#34D399;font-size:13px;font-weight:700">OK</span>' : '') + '</div><div class="bar"><div style="width:' + Math.max(2, c.p * 100) + '%;background:' + (done ? '#34D399' : '#F5B544') + '"></div></div><span class="small muted">' + c.s + '</span></div>'; }).join('') + '</div>';
+    h += '<div><span class="h2">Badges (' + pr.badges.filter(function (b) { return b.ok; }).length + '/' + pr.badges.length + ')</span></div><div class="grid3">' + pr.badges.map(function (b) { return '<div class="badge' + (b.ok ? '' : ' off') + '"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="' + (b.ok ? '#F5B544' : '#5E6E68') + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="9" r="6"/><path d="M8.5 14 7 22l5-3 5 3-1.5-8"/></svg><span style="font-size:13px;font-weight:600">' + b.n + '</span><span class="small muted">' + b.d + '</span></div>'; }).join('') + '</div>';
+    return h;
+  }
+
+  function render() {
+    document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === state.tab); });
+    if (state.tab === 'drive') return renderDrive();
+    view.innerHTML = state.tab === 'scores' ? renderScores() : state.tab === 'trips' ? renderTrips() : renderChallenges();
+  }
+
+  // ---------- events ----------
+  document.querySelector('.nav').addEventListener('click', function (e) { var b = e.target.closest('button'); if (!b) return; state.tab = b.getAttribute('data-tab'); state.tripOpen = null; render(); window.scrollTo(0, 0); });
+  view.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b) return;
+    var act = b.getAttribute('data-act');
+    if (act === 'start') startTrip(b.getAttribute('data-load'));
+    else if (act === 'end') { state.confirmEnd = true; render(); }
+    else if (act === 'end-no') { state.confirmEnd = false; render(); }
+    else if (act === 'end-yes') endTrip();
+    else if (act === 'load') { if (engine.live.speedKmh < 5) { engine.setLoad(engine.trip.load === 'vide' ? 'charge' : 'vide', Date.now()); say(engine.trip.load === 'vide' ? 'À vide' : 'Chargé', true); renderDriveLive(); } }
+    else if (act === 'setload') { engine.setLoad(b.getAttribute('data-load'), Date.now()); state.askLoad = false; say(b.getAttribute('data-load') === 'vide' ? 'À vide, noté' : 'Chargé, noté', true); renderDriveLive(); }
+    else if (act === 'voice') { state.voice = !state.voice; lsSet('eco_voice', state.voice); render(); }
+    else if (act === 'settings') { state.settings = !state.settings; render(); }
+    else if (act === 'demo') { state.demo = !state.demo; render(); }
+    else if (act === 'export') {
+      try {
+        var blob = new Blob([JSON.stringify(state.trips)], { type: 'application/json' });
+        var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'eco-conduite-trajets-' + dayKey(Date.now()) + '.json';
+        document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      } catch (x) {}
+    }
+    else if (act === 'clear') { state.confirmClear = true; render(); }
+    else if (act === 'clear-no') { state.confirmClear = false; render(); }
+    else if (act === 'clear-yes') {
+      var old = state.trips; state.trips = []; lsSet('eco_trips', []); state.confirmClear = false;
+      if (store.db && store.uid) old.forEach(function (t) { try { store.db.doc('data/users/' + store.uid + '/' + t.id).delete().catch(function () {}); } catch (x) {} });
+      render();
+    }
+    else if (act === 'period') { state.period = b.getAttribute('data-p'); render(); }
+    else if (act === 'open') { state.tripOpen = b.getAttribute('data-id'); render(); window.scrollTo(0, 0); }
+    else if (act === 'back') { state.tripOpen = null; render(); }
+    else if (act === 'resume-save') { var r = state.resume; state.resume = null; try { localStorage.removeItem('eco_current'); } catch (x) {} if (r.km >= 0.3) { r.score = tripScore(r); saveTrip(r); } render(); }
+    else if (act === 'resume-drop') { state.resume = null; try { localStorage.removeItem('eco_current'); } catch (x) {} render(); }
+  });
+  window.addEventListener('pagehide', saveCurrent);
+
+  render();
+  initDb();
+})();
+</script>
+</body>
+</html>
