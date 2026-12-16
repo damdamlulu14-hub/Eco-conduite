@@ -269,6 +269,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   function lsGet(k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
   function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   state.voice = lsGet('eco_voice', true);
+  state.profile = lsGet('eco_profile', null); state.editProfile = false; state.profileErr = '';
   state.trips = lsGet('eco_trips', []);
 
   function initDb() {
@@ -356,6 +357,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   function startTrip(load) {
     var now = Date.now();
     engine.start(load, now); state.askedStopAt = null; state.askLoad = false;
+    if (state.profile) engine.trip.truck = state.profile.camion;
     startSensors();
     say(load === 'vide' ? 'Trajet démarré, à vide. Bonne route.' : 'Trajet démarré, chargé. Bonne route.', true);
     tick = setInterval(loop, 1000);
@@ -364,7 +366,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   function endTrip() {
     clearInterval(tick); tick = null;
     var t = engine.finish(Date.now()); stopSensors(); saveCurrent();
-    if (t.km >= 0.3) { saveTrip(t); say('Trajet terminé. Score ' + t.score + '.', true); }
+    if (t.km >= 0.3) { saveTrip(t); var pg = computeProgress(state.trips), tdy = pg.today; say('Trajet terminé. Score ' + t.score + '.' + (tdy && tdy.km >= 20 && tdy.score >= pg.goal ? ' Objectif du jour atteint.' : ''), true); }
     state.confirmEnd = false; state.tab = 'trips'; state.tripOpen = t.km >= 0.3 ? t.id : null;
     render();
   }
@@ -401,12 +403,46 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
   // ---------- challenges ----------
+  function per100(n, km) { return n / Math.max(km, 1) * 100; }
+  var BONUS = [
+    { id: 'brake', n: 'Zéro freinage brusque', d: 'Aucun freinage brusque sur la journée', test: function (a) { return { ok: a.counts.brake[1] === 0, broken: a.counts.brake[1] > 0 }; } },
+    { id: 'brakeM', n: 'Freinages en douceur', d: 'Moins de 3 freinages moyens / 100 km', test: function (a) { var v = per100(a.counts.brake[0], a.km); return { ok: v < 3, broken: false, v: v.toFixed(1).replace('.', ',') + ' / 100 km' }; } },
+    { id: 'accel', n: 'Accélérations douces', d: 'Moins de 2 accélérations moyennes ou brusques / 100 km', test: function (a) { var v = per100(a.counts.accel[0] + a.counts.accel[1], a.km); return { ok: v < 2, broken: false, v: v.toFixed(1).replace('.', ',') + ' / 100 km' }; } },
+    { id: 'turn', n: 'Virages propres', d: 'Aucun virage brusque sur la journée', test: function (a) { return { ok: a.counts.turn[1] === 0, broken: a.counts.turn[1] > 0 }; } },
+    { id: 'regul', n: 'Roule fluide', d: 'Aucune minute de conduite irrégulière', test: function (a) { var n = a.counts.regul[0] + a.counts.regul[1]; return { ok: n === 0, broken: n > 0 }; } },
+    { id: 'phone', n: 'Mains libres', d: 'Ne pas toucher au téléphone en roulant', test: function (a) { var n = a.counts.phone[0] + a.counts.phone[1]; return { ok: n === 0, broken: n > 0 }; } },
+    { id: 'plus5', n: 'Objectif +5', d: 'Faire au moins 5 points de plus que l\u2019objectif', test: function (a, goal) { return { ok: a.score != null && a.score >= goal + 5, broken: false, v: a.score != null ? 'Score : ' + a.score + ' / ' + (goal + 5) : '' }; } }
+  ];
+  var BONUS_KM = 30, BONUS_XP = 40, GOAL_XP = 30;
+  function emptyAgg() { return { km: 0, sec: 0, score: null, counts: { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] }, n: 0 }; }
+  function goalFrom(prior) {
+    var last = prior.filter(function (d) { return d.km >= 20; }).slice(-7);
+    if (!last.length) return 75;
+    var avg = last.reduce(function (s, d) { return s + d.score; }, 0) / last.length;
+    return Math.max(70, Math.min(95, Math.round(avg + 3)));
+  }
+  function hashStr(str) { var h = 0; for (var i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0; return h; }
+  function pickBonuses(key, prior) {
+    // first: the weakest area over the last 7 driven days, then 2 others chosen by the date
+    var last = prior.slice(-7), c = emptyAgg().counts, km = 0;
+    last.forEach(function (d) { km += d.km; for (var k in c) { c[k][0] += d.counts[k][0]; c[k][1] += d.counts[k][1]; } });
+    var weak = ['brake', 'accel', 'turn', 'phone', 'regul'].map(function (k) { return { k: k, v: c[k][1] * 3 + c[k][0] }; }).sort(function (x, y) { return y.v - x.v; })[0];
+    var first = weak && weak.v > 0 ? BONUS.filter(function (b) { return b.id === weak.k; })[0] : null;
+    var rest = BONUS.filter(function (b) { return b !== first; }), h = hashStr(key), out = first ? [first] : [];
+    while (out.length < 3 && rest.length) { var i = h % rest.length; out.push(rest.splice(i, 1)[0]); h = Math.floor(h / 7) + 13; }
+    return out;
+  }
   function computeProgress(trips) {
     var days = byDay(trips), keys = Object.keys(days);
     var dayStats = keys.map(function (k) { var a = agg(days[k]); a.key = k; a.ts = days[k][0].start; return a; }).sort(function (a, b) { return a.ts - b.ts; });
     var xp = trips.reduce(function (s, t) { return s + Math.round(t.km + Math.max(0, t.score - 50) * Math.min(1, t.km / 20)); }, 0);
+    var bonusDone = 0, goalsDone = 0;
+    dayStats.forEach(function (d, i) {
+      var prior = dayStats.slice(0, i); d.goal = goalFrom(prior);
+      if (d.km >= 20 && d.score >= d.goal) { xp += GOAL_XP; goalsDone++; }
+      if (d.km >= BONUS_KM) pickBonuses(d.key, prior).forEach(function (b) { if (b.test(d, d.goal).ok) { xp += BONUS_XP; bonusDone++; } });
+    });
     var level = Math.floor(Math.sqrt(xp / 50)) + 1, nextXp = Math.pow(level, 2) * 50, prevXp = Math.pow(level - 1, 2) * 50;
-    // streak: consecutive days (driven days) with score >= 75 and >= 20 km, ending with last driven day
     var streak = 0;
     for (var i = dayStats.length - 1; i >= 0; i--) { var d = dayStats[i]; if (d.km < 20) continue; if (d.score >= 75) streak++; else break; }
     var bestDay = dayStats.filter(function (d) { return d.km >= 20; }).reduce(function (b, d) { return d.score > b ? d.score : b; }, 0);
@@ -422,11 +458,23 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       { n: 'Série de 3', d: '3 jours d\u2019affilée à 75+', ok: streak >= 3 },
       { n: 'Série de 5', d: '5 jours d\u2019affilée à 75+', ok: streak >= 5 },
       { n: 'Journée à 90', d: 'Une journée de 20 km+ à 90 ou plus', ok: bestDay >= 90 },
+      { n: 'Chasseur de bonus', d: '10 défis bonus réussis', ok: bonusDone >= 10 },
+      { n: 'Objectif tenu', d: '10 journées à l\u2019objectif ou plus', ok: goalsDone >= 10 },
       { n: '1 000 km', d: '1 000 km enregistrés', ok: totalKm >= 1000 },
-      { n: '10 000 km', d: '10 000 km enregistrés', ok: totalKm >= 10000 }
+      { n: '10 000 km', d: '10 000 km enregistrés', ok: totalKm >= 10000 },
+      { n: 'Chasseur expert', d: '50 défis bonus réussis', ok: bonusDone >= 50 }
     ];
-    var today = dayStats.length && dayStats[dayStats.length - 1].key === dayKey(Date.now()) ? dayStats[dayStats.length - 1] : null;
-    return { xp: xp, level: level, nextXp: nextXp, prevXp: prevXp, streak: streak, bestDay: bestDay, totalKm: totalKm, badges: badges, today: today, cleanKm: cleanKm };
+    var tk = dayKey(Date.now()), last = dayStats.length ? dayStats[dayStats.length - 1] : null;
+    var today = last && last.key === tk ? last : null;
+    var prior = today ? dayStats.slice(0, -1) : dayStats;
+    var goal = goalFrom(prior), ta = today || emptyAgg();
+    var bonuses = pickBonuses(tk, prior).map(function (b) {
+      var r = b.test(ta, goal), enough = ta.km >= BONUS_KM;
+      var status = r.broken ? 'raté' : (enough && r.ok) ? 'réussi' : 'en cours';
+      var info = status === 'en cours' ? (enough ? (r.v || 'Pas encore atteint') : fmtKm(ta.km) + ' / ' + BONUS_KM + ' km roulés' + (r.v ? ' · ' + r.v : '')) : status === 'réussi' ? '+' + BONUS_XP + ' XP' : 'Raté pour aujourd\u2019hui';
+      return { n: b.n, d: b.d, status: status, info: info, p: status === 'réussi' ? 1 : status === 'raté' ? 0 : Math.min(0.95, ta.km / BONUS_KM) };
+    });
+    return { xp: xp, level: level, nextXp: nextXp, prevXp: prevXp, streak: streak, bestDay: bestDay, totalKm: totalKm, badges: badges, today: today, cleanKm: cleanKm, goal: goal, bonuses: bonuses, bonusDone: bonusDone };
   }
 
   // ---------- demo data ----------
@@ -485,7 +533,10 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       if (state.resume) {
         h += '<div class="banner"><span class="h2">Trajet interrompu</span><span class="small" style="color:#E9D9A6">La page s\u2019est fermée pendant un trajet (' + fmtKm(state.resume.km) + ' km). Tu veux l\u2019enregistrer ?</span><div class="grid2"><button class="btn btn-main" data-act="resume-save">Enregistrer</button><button class="btn btn-sec" data-act="resume-drop">Supprimer</button></div></div>';
       }
-      h += '<div class="row"><div><span class="small muted">Éco-conduite poids lourd</span><h1 class="h1">Prêt à partir</h1></div><button class="pill" data-act="settings" style="border:0;min-height:44px">Réglages</button></div>';
+      if (!state.profile || state.editProfile) { view.innerHTML = h + renderProfileForm(); return; }
+      var gl = computeProgress(allTrips()).goal;
+      h += '<div class="row"><div><span class="small muted">Salut ' + esc(state.profile.pseudo) + ' · ' + esc(state.profile.camion) + '</span><h1 class="h1">Prêt à partir</h1></div><button class="pill" data-act="settings" style="border:0;min-height:44px">Réglages</button></div>';
+      h += '<div class="card row" style="background:#1C2B27"><span><span class="h2">Objectif du jour</span><br><span class="small muted">et 3 défis bonus dans l\u2019onglet Défis</span></span><span style="font-size:30px;font-weight:700;color:#6EE7B7">' + gl + '</span></div>';
       h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Avant de démarrer</span>' +
         ['Téléphone fixé sur un support (pas posé, pas en main)', 'Écran allumé, branché au chargeur', 'Cette page reste ouverte au premier plan pendant la conduite'].map(function (x) { return '<div style="display:flex;gap:10px;align-items:flex-start;font-size:14px;color:#C9D6D0"><span class="dot" style="background:#34D399;margin-top:6px;flex-shrink:0"></span>' + x + '</div>'; }).join('') + '</div>';
       h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Tu pars comment ?</span><div class="grid2"><button class="btn btn-main" data-act="start" data-load="charge">Chargé</button><button class="btn btn-main" data-act="start" data-load="vide">À vide</button></div><span class="small muted">L\u2019appli va demander l\u2019accès à ta position et aux capteurs de mouvement : accepte les deux.</span></div>';
@@ -531,8 +582,22 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     document.getElementById('warn').innerHTML = w.map(function (x) { return '<div class="warn" style="margin-bottom:8px">' + esc(x) + '</div>'; }).join('');
   }
 
+  function renderProfileForm() {
+    var p = state.profile || {}, first = !state.profile;
+    return '<div class="card" style="display:flex;flex-direction:column;gap:12px">' +
+      '<span class="h2">' + (first ? 'Bienvenue ! Crée ton profil' : 'Mon profil') + '</span>' +
+      (first ? '<span class="small muted">Il reste sur ton téléphone. Il servira aussi plus tard pour le groupe avec tes collègues.</span>' : '') +
+      '<label for="pf-pseudo" style="font-size:14px;font-weight:600">Pseudo</label><input id="pf-pseudo" maxlength="24" autocomplete="nickname" value="' + esc(p.pseudo || '') + '" placeholder="Ex. Dam\u2019s" style="min-height:48px;font-size:16px;border-radius:12px;border:1px solid #2F403B;background:#0E1513;color:#E8F0EC;padding:0 14px">' +
+      '<label for="pf-camion" style="font-size:14px;font-weight:600">Ton camion</label><input id="pf-camion" maxlength="40" list="pf-trucks" value="' + esc(p.camion || '') + '" placeholder="Marque et modèle" style="min-height:48px;font-size:16px;border-radius:12px;border:1px solid #2F403B;background:#0E1513;color:#E8F0EC;padding:0 14px">' +
+      '<datalist id="pf-trucks">' + ['Renault T 480', 'Renault T 520', 'Renault C', 'Renault D', 'Volvo FH', 'Volvo FM', 'Scania R', 'Scania S', 'DAF XF', 'DAF XG', 'Mercedes Actros', 'MAN TGX', 'Iveco S-Way'].map(function (x) { return '<option value="' + x + '">'; }).join('') + '</datalist>' +
+      (state.profileErr ? '<span class="small" style="color:#FCA5A5" role="alert">' + esc(state.profileErr) + '</span>' : '') +
+      '<button class="btn btn-main" data-act="profile-save">' + (first ? 'C\u2019est parti' : 'Enregistrer') + '</button>' +
+      (first ? '' : '<button class="btn btn-sec" data-act="profile-cancel">Annuler</button>') + '</div>';
+  }
+
   function renderSettings() {
     var h = '<div class="card" style="display:flex;flex-direction:column;gap:6px"><span class="h2">Réglages</span>';
+    h += '<button class="btn btn-sec" data-act="profile-edit">Modifier mon profil</button>';
     h += '<div class="toggle"><span>Annonces vocales</span><button class="switch' + (state.voice ? ' on' : '') + '" data-act="voice" role="switch" aria-checked="' + state.voice + '" aria-label="Annonces vocales"></button></div>';
     h += '<div class="toggle"><span>Données de démonstration<br><span class="small muted">Pour voir les écrans avant ton premier trajet</span></span><button class="switch' + (state.demo ? ' on' : '') + '" data-act="demo" role="switch" aria-checked="' + state.demo + '" aria-label="Données de démonstration"></button></div>';
     h += '<div class="sep"></div><span class="small muted">Seuils actuels (chargé / à vide) : freinage moyen 1,0 / 1,3 m/s², brusque 2,2 / 2,8 · accélération moyenne 0,5 / 0,8, brusque 0,9 / 1,3 · virage moyen 1,5, brusque 2,5.</span>';
@@ -581,7 +646,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       var t = trips.filter(function (x) { return x.id === state.tripOpen; })[0];
       if (t) {
         h += '<button class="btn btn-sec" data-act="back" style="align-self:flex-start">Retour</button>';
-        h += '<div class="card"><span class="small muted">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + ' → ' + fmtTime(t.end) + ' · ' + (t.load === 'vide' ? 'à vide' : 'chargé') + '</span><div class="row" style="margin-top:6px"><span class="big" style="color:' + col(t.score) + '">' + t.score + '</span><span style="text-align:right"><b>' + fmtKm(t.km) + ' km</b><br><span class="small muted">' + fmtDur(t.movingSec) + ' en mouvement · max ' + Math.round(t.maxSpeed) + ' km/h</span></span></div></div>';
+        h += '<div class="card"><span class="small muted">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + ' → ' + fmtTime(t.end) + ' · ' + (t.load === 'vide' ? 'à vide' : 'chargé') + (t.truck ? ' · ' + esc(t.truck) : '') + '</span><div class="row" style="margin-top:6px"><span class="big" style="color:' + col(t.score) + '">' + t.score + '</span><span style="text-align:right"><b>' + fmtKm(t.km) + ' km</b><br><span class="small muted">' + fmtDur(t.movingSec) + ' en mouvement · max ' + Math.round(t.maxSpeed) + ' km/h</span></span></div></div>';
         h += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><span class="h2">Résumé</span>' + ['brake', 'accel', 'turn', 'regul', 'phone'].map(function (k) { return '<div class="row" style="font-size:14px"><span>' + (k === 'regul' ? 'Minutes irrégulières' : k === 'turn' ? 'Virages' : k === 'phone' ? 'Téléphone manipulé' : LABELS[k] + 's') + '</span><span>' + (k === 'phone' || k === 'regul' ? '<b>' + (t.counts[k][0] + t.counts[k][1]) + '</b>' : '<span style="color:#F5B544">' + t.counts[k][0] + ' moyen' + (k === 'accel' ? 'ne' : '') + (t.counts[k][0] > 1 ? 's' : '') + '</span> · <b style="color:#F87171">' + t.counts[k][1] + ' brusque' + (t.counts[k][1] > 1 ? 's' : '') + '</b>') + '</span></div>'; }).join('') + '</div>';
         var ev = t.events.slice().sort(function (a, b) { return a.t - b.t; });
         h += '<div class="card" style="display:flex;flex-direction:column;gap:2px"><span class="h2" style="margin-bottom:8px">Détail (' + ev.length + ')</span>' + (ev.length ? ev.map(function (e) {
@@ -600,18 +665,20 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
 
   function renderChallenges() {
     var trips = allTrips(), pr = computeProgress(trips), h = '';
-    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : 'Ta progression') + '</span><h1 class="h1">Défis</h1></div>';
+    var prof = state.profile || {};
+    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : esc(prof.pseudo || 'Ta progression') + (prof.camion ? ' · ' + esc(prof.camion) : '')) + '</span><h1 class="h1">Défis</h1></div>';
     var pct = Math.round((pr.xp - pr.prevXp) / Math.max(1, pr.nextXp - pr.prevXp) * 100);
-    h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row"><span class="h2">Niveau ' + pr.level + '</span><span class="small muted">' + pr.xp + ' / ' + pr.nextXp + ' XP</span></div><div class="bar"><div style="width:' + pct + '%;background:#34D399"></div></div><span class="small muted">Chaque km rapporte 1 XP, et un bon score en rapporte plus.</span></div>';
-    h += '<div class="grid3"><div class="card" style="padding:12px"><span class="small muted">Série</span><div style="font-weight:700;font-size:20px">' + pr.streak + ' j</div><span class="small muted">à 75+</span></div><div class="card" style="padding:12px"><span class="small muted">Record</span><div style="font-weight:700;font-size:20px">' + (pr.bestDay || '–') + '</div><span class="small muted">meilleure journée</span></div><div class="card" style="padding:12px"><span class="small muted">Total</span><div style="font-weight:700;font-size:20px">' + fmtKm(pr.totalKm) + '</div><span class="small muted">km</span></div></div>';
-    var td = pr.today, brakes = td ? td.counts.brake[1] : 0, phones = td ? td.counts.phone[0] + td.counts.phone[1] : 0, kmT = td ? td.km : 0;
-    var ch = [
-      { n: 'Zéro freinage brusque aujourd\u2019hui', p: kmT >= 50 && brakes === 0 ? 1 : brakes > 0 ? 0 : Math.min(1, kmT / 50), s: brakes > 0 ? 'Raté pour aujourd\u2019hui (' + brakes + ')' : kmT >= 50 ? 'Réussi !' : fmtKm(kmT) + ' / 50 km sans freinage brusque' },
-      { n: 'Zéro téléphone en roulant', p: kmT >= 50 && phones === 0 ? 1 : phones > 0 ? 0 : Math.min(1, kmT / 50), s: phones > 0 ? 'Raté pour aujourd\u2019hui' : kmT >= 50 ? 'Réussi !' : fmtKm(kmT) + ' / 50 km' },
-      { n: 'Battre ton record (' + (pr.bestDay || '–') + ')', p: td && pr.bestDay ? Math.min(1, td.score / (pr.bestDay + 1)) : 0, s: td ? 'Aujourd\u2019hui : ' + td.score : 'Pas encore roulé aujourd\u2019hui' },
-      { n: 'Série de 5 jours à 75+', p: Math.min(1, pr.streak / 5), s: pr.streak + ' / 5 jours' }
-    ];
-    h += '<div class="card" style="display:flex;flex-direction:column;gap:14px"><span class="h2">Défis en cours</span>' + ch.map(function (c) { var done = c.p >= 1; return '<div style="display:flex;flex-direction:column;gap:6px"><div class="row"><span style="font-size:14px;font-weight:600">' + c.n + '</span>' + (done ? '<span style="color:#34D399;font-size:13px;font-weight:700">OK</span>' : '') + '</div><div class="bar"><div style="width:' + Math.max(2, c.p * 100) + '%;background:' + (done ? '#34D399' : '#F5B544') + '"></div></div><span class="small muted">' + c.s + '</span></div>'; }).join('') + '</div>';
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><div class="row"><span class="h2">Niveau ' + pr.level + '</span><span class="small muted">' + pr.xp + ' / ' + pr.nextXp + ' XP</span></div><div class="bar"><div style="width:' + pct + '%;background:#34D399"></div></div><span class="small muted">1 XP par km, plus un bonus pour un bon score, +' + GOAL_XP + ' XP par objectif du jour atteint, +' + BONUS_XP + ' XP par défi bonus réussi.</span></div>';
+    var td = pr.today, tScore = td ? td.score : null, reached = td && td.km >= 20 && tScore >= pr.goal;
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:10px;background:#1C2B27"><div class="row"><span class="h2">Objectif du jour</span><span style="font-size:28px;font-weight:700;color:#6EE7B7">' + pr.goal + '</span></div>' +
+      '<div class="bar"><div style="width:' + (tScore == null ? 2 : Math.min(100, Math.max(2, tScore / pr.goal * 100))) + '%;background:' + (reached ? '#34D399' : '#F5B544') + '"></div></div>' +
+      '<span class="small muted">' + (td ? 'Aujourd\u2019hui : ' + tScore + ' sur ' + fmtKm(td.km) + ' km' + (reached ? ' · objectif atteint, +' + GOAL_XP + ' XP' : td.km < 20 ? ' · compte à partir de 20 km' : '') : 'Pas encore roulé aujourd\u2019hui') + '</span>' +
+      '<span class="small muted">Calculé par l\u2019appli d\u2019après tes 7 dernières journées : un peu au-dessus de ta moyenne.</span></div>';
+    var SC = { 'réussi': '#34D399', 'raté': '#F87171', 'en cours': '#F5B544' };
+    h += '<div class="card" style="display:flex;flex-direction:column;gap:14px"><div class="row"><span class="h2">Défis bonus du jour</span><span class="small muted">+' + BONUS_XP + ' XP chacun</span></div>' + pr.bonuses.map(function (c) {
+      return '<div style="display:flex;flex-direction:column;gap:6px"><div class="row"><span style="font-size:14px;font-weight:600">' + c.n + '</span><span style="color:' + SC[c.status] + ';font-size:13px;font-weight:700">' + c.status.toUpperCase() + '</span></div><span class="small muted">' + c.d + '</span><div class="bar"><div style="width:' + Math.max(2, c.p * 100) + '%;background:' + SC[c.status] + '"></div></div><span class="small" style="color:#C9D6D0">' + c.info + '</span></div>';
+    }).join('') + '<span class="small muted">Validés à partir de ' + BONUS_KM + ' km roulés dans la journée. Nouveaux défis chaque jour, dont un sur ton point faible.</span></div>';
+    h += '<div class="grid3"><div class="card" style="padding:12px"><span class="small muted">Série</span><div style="font-weight:700;font-size:20px">' + pr.streak + ' j</div><span class="small muted">à 75+</span></div><div class="card" style="padding:12px"><span class="small muted">Record</span><div style="font-weight:700;font-size:20px">' + (pr.bestDay || '–') + '</div><span class="small muted">meilleure journée</span></div><div class="card" style="padding:12px"><span class="small muted">Bonus</span><div style="font-weight:700;font-size:20px">' + pr.bonusDone + '</div><span class="small muted">défis réussis</span></div></div>';
     h += '<div><span class="h2">Badges (' + pr.badges.filter(function (b) { return b.ok; }).length + '/' + pr.badges.length + ')</span></div><div class="grid3">' + pr.badges.map(function (b) { return '<div class="badge' + (b.ok ? '' : ' off') + '"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="' + (b.ok ? '#F5B544' : '#5E6E68') + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="9" r="6"/><path d="M8.5 14 7 22l5-3 5 3-1.5-8"/></svg><span style="font-size:13px;font-weight:600">' + b.n + '</span><span class="small muted">' + b.d + '</span></div>'; }).join('') + '</div>';
     return h;
   }
@@ -633,6 +700,15 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     else if (act === 'end-yes') endTrip();
     else if (act === 'load') { if (engine.live.speedKmh < 5) { engine.setLoad(engine.trip.load === 'vide' ? 'charge' : 'vide', Date.now()); say(engine.trip.load === 'vide' ? 'À vide' : 'Chargé', true); renderDriveLive(); } }
     else if (act === 'setload') { engine.setLoad(b.getAttribute('data-load'), Date.now()); state.askLoad = false; say(b.getAttribute('data-load') === 'vide' ? 'À vide, noté' : 'Chargé, noté', true); renderDriveLive(); }
+    else if (act === 'profile-save') {
+      var ps = (document.getElementById('pf-pseudo').value || '').trim(), cm = (document.getElementById('pf-camion').value || '').trim();
+      if (!ps) { state.profileErr = 'Choisis un pseudo.'; render(); return; }
+      if (!cm) { state.profileErr = 'Indique ton camion (marque et modèle).'; render(); return; }
+      state.profile = { pseudo: ps, camion: cm, created: (state.profile && state.profile.created) || Date.now() };
+      lsSet('eco_profile', state.profile); state.profileErr = ''; state.editProfile = false; state.settings = false; render();
+    }
+    else if (act === 'profile-edit') { state.editProfile = true; state.profileErr = ''; render(); window.scrollTo(0, 0); }
+    else if (act === 'profile-cancel') { state.editProfile = false; state.profileErr = ''; render(); }
     else if (act === 'voice') { state.voice = !state.voice; lsSet('eco_voice', state.voice); render(); }
     else if (act === 'settings') { state.settings = !state.settings; render(); }
     else if (act === 'demo') { state.demo = !state.demo; render(); }
@@ -656,6 +732,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     else if (act === 'resume-save') { var r = state.resume; state.resume = null; try { localStorage.removeItem('eco_current'); } catch (x) {} if (r.km >= 0.3) { r.score = tripScore(r); saveTrip(r); } render(); }
     else if (act === 'resume-drop') { state.resume = null; try { localStorage.removeItem('eco_current'); } catch (x) {} render(); }
   });
+  view.addEventListener('input', function (e) { if (state.profileErr && e.target.id && e.target.id.indexOf('pf-') === 0) { state.profileErr = ''; var al = view.querySelector('[role=alert]'); if (al) al.remove(); } });
   window.addEventListener('pagehide', saveCurrent);
 
   render();
