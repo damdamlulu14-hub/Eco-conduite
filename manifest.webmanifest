@@ -1,0 +1,19 @@
+{
+  "name": "Éco-conduite poids lourd",
+  "short_name": "Éco-conduite",
+  "description": "Jauges de freinage, accélération, virages et régularité, scores, trajets et défis.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0E1513",
+  "theme_color": "#0E1513",
+  "lang": "fr",
+  "categories": ["navigation", "utilities"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
