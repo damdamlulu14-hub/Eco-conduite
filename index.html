@@ -87,6 +87,7 @@ button{font-family:inherit;color:inherit;cursor:pointer}
 
 <script>
 /* ===== ENGINE START ===== */
+var APP_VERSION = '1.5 · 17 déc.';
 var THRESH = {
   charge: { brake: [1.0, 2.2], accel: [0.5, 0.9], turn: [1.5, 2.5], regul: [6, 12] },
   vide:   { brake: [1.3, 2.8], accel: [0.8, 1.3], turn: [1.5, 2.5], regul: [6, 12] },
@@ -112,12 +113,11 @@ function haversine(a, b) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
 }
 
-function tripScore(t) {
-  var c = t.counts, P = 0;
-  for (var k in WEIGHTS) { P += c[k][0] * WEIGHTS[k][0] + c[k][1] * WEIGHTS[k][1]; }
-  var km = Math.max(t.km, 15);
-  return Math.max(0, Math.min(100, Math.round(100 - P / km * 100 * 0.7)));
-}
+function tripPenalty(t) { var c = t.counts, P = 0; for (var k in WEIGHTS) { P += c[k][0] * WEIGHTS[k][0] + c[k][1] * WEIGHTS[k][1]; } return P; }
+function tripRecovery(t) { var P = tripPenalty(t); return Math.min(P * 0.5, (t.cleanKm || 0) * 0.25); }
+function scoreFrom(P, km) { return Math.max(0, Math.min(100, Math.round(100 - P / Math.max(km, 10) * 100 * 0.6))); }
+function tripScore(t) { return scoreFrom(tripPenalty(t) - tripRecovery(t), t.km); }
+function tripRecoveredPts(t) { return tripScore(t) - scoreFrom(tripPenalty(t), t.km); }
 
 function Engine(opts) {
   this.opts = opts || {};
@@ -131,8 +131,9 @@ function Engine(opts) {
   this.pauseUntil = 0; this.lastPhoneEvt = 0;
   this.stoppedSince = null; this.lastRegulCheck = 0;
   this.onEvent = null;
+  this.sensHist = []; this.sensSm = null; this.sensT = 0; this.rawV = []; this.lastEvtT = 0;
 }
-Engine.prototype.start = function (load, now, vehicle) { this.trip = newTrip(load, now, vehicle); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; };
+Engine.prototype.start = function (load, now, vehicle) { this.trip = newTrip(load, now, vehicle); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; this.rawV = []; this.lastEvtT = now; };
 Engine.prototype.thr = function (type) { return THRESH[this.trip.vehicle === 'voiture' ? 'voiture' : this.trip.load === 'vide' ? 'vide' : 'charge'][type]; };
 Engine.prototype.setLoad = function (load, now) { if (!this.trip || this.trip.load === load) return; this.trip.load = load; this.trip.loadChanges.push({ t: now, load: load }); };
 
@@ -142,6 +143,14 @@ Engine.prototype.motion = function (e, now) {
   if (!this.gravity) this.gravity = { x: e.gx, y: e.gy, z: e.gz };
   var k = 0.05;
   this.gravity.x += (e.gx - this.gravity.x) * k; this.gravity.y += (e.gy - this.gravity.y) * k; this.gravity.z += (e.gz - this.gravity.z) * k;
+  // horizontal acceleration felt by the phone (gravity removed), smoothed: used to confirm GPS events
+  var G = this.gravity, Gn = Math.sqrt(G.x * G.x + G.y * G.y + G.z * G.z) || 9.81;
+  var lx = e.gx - G.x, ly = e.gy - G.y, lz = e.gz - G.z, dot = (lx * G.x + ly * G.y + lz * G.z) / Gn;
+  var hx = lx - dot * G.x / Gn, hy = ly - dot * G.y / Gn, hz = lz - dot * G.z / Gn, hm = Math.sqrt(hx * hx + hy * hy + hz * hz);
+  this.sensSm = this.sensSm == null ? hm : this.sensSm + (hm - this.sensSm) * 0.15;
+  this.sensT = now;
+  this.sensHist.push({ t: now, m: this.sensSm });
+  if (this.sensHist.length > 400) this.sensHist = this.sensHist.filter(function (x) { return now - x.t <= 8000; });
   if (e.ra == null) return;
   var g = this.gravity, gn = Math.sqrt(g.x * g.x + g.y * g.y + g.z * g.z) || 9.81;
   // rotationRate: alpha = z, beta = x, gamma = y (deg/s)
@@ -164,6 +173,7 @@ Engine.prototype.phoneHandled = function (now) {
 
 Engine.prototype.addEvent = function (type, level, value, now) {
   var t = this.trip; if (!t) return;
+  this.lastEvtT = now;
   t.counts[type][level]++;
   if (t.events.length < 250) t.events.push({ t: now, type: type, level: level, value: Math.round(value * 100) / 100, speed: Math.round(this.live.speedKmh) });
   t.score = tripScore(t);
@@ -189,22 +199,33 @@ Engine.prototype.track = function (type, value, now) {
     else if (value > ev.peak) ev.peak = value;
   } else if (ev && value < thr[0] * 0.7) {
     delete this.open[type];
-    if (now - ev.since >= 900) this.addEvent(type, ev.peak >= thr[1] ? 1 : 0, ev.peak, now);
+    this.closeEv(type, ev, now);
   }
+};
+Engine.prototype.closeEv = function (type, ev, now) {
+  if (now - ev.since < 1500) return; // too short: GPS noise
+  var thr = this.thr(type);
+  if ((type === 'brake' || type === 'accel') && now - this.sensT < 2000 && this.sensHist.length > 20) {
+    // the phone's own sensors must have felt something too, otherwise it was a GPS glitch
+    var from = ev.since - 1500, peak = 0;
+    this.sensHist.forEach(function (x) { if (x.t >= from && x.t <= now && x.m > peak) peak = x.m; });
+    if (peak < thr[0] * 0.45) { this.ignored = (this.ignored || 0) + 1; return; }
+  }
+  this.addEvent(type, ev.peak >= thr[1] ? 1 : 0, ev.peak, now);
 };
 
 Engine.prototype.gps = function (p, now) {
   // p: {lat, lon, speed (m/s or null), heading, accuracy, t}
   var t = this.trip; if (!t) return;
   this.live.accuracy = p.accuracy;
-  if (p.accuracy != null && p.accuracy > 35) return;
+  if (p.accuracy != null && p.accuracy > 25) return;
   var v = p.speed;
   if (this.last) {
     var d = haversine(this.last, p), dt = (p.t - this.last.t) / 1000;
     if (dt <= 0) return;
     if (v == null || isNaN(v)) v = d / dt;
     if (d / dt > 45) return; // GPS jump
-    if (v > 0.8 || d > 3) { t.km += d / 1000; }
+    if (v > 0.8 || d > 3) { t.km += d / 1000; if (now - this.lastEvtT > 60000) t.cleanKm = (t.cleanKm || 0) + d / 1000; }
     if (v > 1.5) t.movingSec += dt;
   } else if (v == null || isNaN(v)) { v = 0; }
   // GPS heading yaw fallback
@@ -214,6 +235,8 @@ Engine.prototype.gps = function (p, now) {
     yawGps = dh / ((p.t - this.last.t) / 1000);
   }
   this.last = p;
+  this.rawV.push(v); if (this.rawV.length > 3) this.rawV.shift();
+  if (this.rawV.length === 3) { var srt = this.rawV.slice().sort(function (a, b) { return a - b; }); v = srt[1]; }
   var kmh = v * 3.6;
   this.live.speedKmh = kmh;
   if (kmh > t.maxSpeed) t.maxSpeed = kmh;
@@ -261,7 +284,7 @@ Engine.prototype.gps = function (p, now) {
   t.score = tripScore(t);
 };
 Engine.prototype.closeAll = function (now, types) {
-  var self = this; types.forEach(function (ty) { var ev = self.open[ty]; if (ev) { delete self.open[ty]; var thr = self.thr(ty); if (now - ev.since >= 900) self.addEvent(ty, ev.peak >= thr[1] ? 1 : 0, ev.peak, now); } });
+  var self = this; types.forEach(function (ty) { var ev = self.open[ty]; if (ev) { delete self.open[ty]; self.closeEv(ty, ev, now); } });
 };
 Engine.prototype.finish = function (now) { this.closeAll(now, ['brake', 'accel', 'turn']); var t = this.trip; t.end = now; t.km = Math.round(t.km * 100) / 100; t.score = tripScore(t); this.trip = null; return t; };
 Engine.prototype.level = function (type, value) {
@@ -559,13 +582,13 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       var pf = state.profile, sb = '';
       if (pf.camion) sb += '<span class="small muted">Camion · ' + esc(pf.camion) + '</span><div class="grid2"><button class="btn btn-main" data-act="start" data-load="charge" data-veh="camion">Chargé</button><button class="btn btn-main" data-act="start" data-load="vide" data-veh="camion">À vide</button></div>';
       if (pf.voiture) sb += '<span class="small muted">Voiture · ' + esc(pf.voiture) + '</span><button class="btn btn-main" data-act="start" data-veh="voiture">Partir en voiture</button>';
-      h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Tu pars comment ?</span>' + sb + '<span class="small muted">L\u2019appli va demander l\u2019accès à ta position et aux capteurs de mouvement : accepte les deux.</span></div>';
+      h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Tu pars comment ?</span>' + sb + '<span class="small muted">L\u2019appli va demander l\u2019accès à ta position et aux capteurs de mouvement : accepte les deux.</span></div><span class="small muted" style="text-align:center">Version ' + APP_VERSION + '</span>';
       if (state.gpsErr) h += '<div class="warn">' + esc(state.gpsErr) + '</div>';
       if (state.settings) h += renderSettings();
       view.innerHTML = h; return;
     }
     var head = '<div class="row o1"><span style="font-size:13px;font-weight:600;letter-spacing:1px" class="muted">MODE CONDUITE</span><span id="st" class="pill"></span></div><div id="ask" class="o2"></div>';
-    var spd = '<div class="grid2 o3"><div class="card" style="padding:12px 14px"><span class="small muted">Vitesse</span><div class="big"><span id="spd">0</span> <span class="muted" style="font-size:14px">km/h</span></div></div><div class="card" style="padding:12px 14px"><span class="small muted">Score du trajet</span><div class="big" id="sc">100</div></div></div>';
+    var spd = '<div class="grid2 o3"><div class="card" style="padding:12px 14px"><span class="small muted">Vitesse</span><div class="big"><span id="spd">0</span> <span class="muted" style="font-size:14px">km/h</span></div></div><div class="card" style="padding:12px 14px"><span class="small muted">Score du trajet</span><div class="big" id="sc">100</div><span id="rec" class="small" style="color:#6EE7B7"></span></div></div>';
     var stats = '<div class="grid3 o6"><div class="card" style="padding:10px"><span class="small muted">Distance</span><div style="font-weight:700;font-size:17px" id="km">0</div></div><div class="card" style="padding:10px"><span class="small muted">Durée</span><div style="font-weight:700;font-size:17px" id="dur">0</div></div><div class="card" style="padding:10px"><span class="small muted">Brusques</span><div style="font-weight:700;font-size:17px" id="hard">0</div></div></div>';
     var btns = '<div class="grid2 o7"><button class="btn btn-sec" data-act="load" id="loadbtn"></button><button class="btn btn-sec" data-act="voice">' + (state.voice ? 'Voix : oui' : 'Voix : non') + '</button></div>';
     var end = state.confirmEnd ? '<div class="card o8" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Terminer ce trajet ?</span><div class="grid2"><button class="btn btn-danger" data-act="end-yes">Terminer</button><button class="btn btn-sec" data-act="end-no">Continuer</button></div></div>' : '<button class="btn btn-danger o8" data-act="end">Terminer le trajet</button>';
@@ -578,6 +601,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     g.innerHTML = ['brake', 'accel', 'turn', 'regul'].map(gaugeCard).join('');
     document.getElementById('spd').textContent = Math.round(engine.live.speedKmh);
     var sc = document.getElementById('sc'); sc.textContent = t.score; sc.style.color = col(t.score);
+    var rp = tripRecoveredPts(t), rc = document.getElementById('rec'); if (rc) rc.textContent = rp > 0 ? '+' + rp + ' pts récupérés' : '';
     document.getElementById('km').textContent = fmtKm(t.km) + ' km';
     document.getElementById('dur').textContent = fmtDur((Date.now() - t.start) / 1000);
     document.getElementById('hard').textContent = t.counts.brake[1] + t.counts.accel[1] + t.counts.turn[1];
@@ -621,7 +645,8 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     h += '<div class="toggle"><span>Annonces vocales</span><button class="switch' + (state.voice ? ' on' : '') + '" data-act="voice" role="switch" aria-checked="' + state.voice + '" aria-label="Annonces vocales"></button></div>';
     h += '<div class="toggle"><span>Données de démonstration<br><span class="small muted">Pour voir les écrans avant ton premier trajet</span></span><button class="switch' + (state.demo ? ' on' : '') + '" data-act="demo" role="switch" aria-checked="' + state.demo + '" aria-label="Données de démonstration"></button></div>';
     h += '<div class="sep"></div><span class="small muted">Seuils actuels (chargé / à vide) : freinage moyen 1,0 / 1,3 m/s², brusque 2,2 / 2,8 · accélération moyenne 0,5 / 0,8, brusque 0,9 / 1,3 · virage moyen 1,5, brusque 2,5. Voiture : freinage 2,0 / 3,5 · accélération 1,5 / 2,5 · virage 2,5 / 4,0 m/s² (moyen / brusque).</span>';
-    h += '<span class="small muted">' + (store.db ? 'Trajets sauvegardés dans ton compte.' : 'Trajets sauvegardés sur ce téléphone.') + '</span>';
+    h += '<span class="small muted">Récupération : chaque km roulé sans action brusque fait regagner des points, jusqu\u2019à la moitié des points perdus sur le trajet.</span>';
+    h += '<span class="small muted">' + (store.db ? 'Trajets sauvegardés dans ton compte.' : 'Trajets sauvegardés sur ce téléphone.') + ' Version ' + APP_VERSION + '</span>';
     h += '<button class="btn btn-sec" data-act="export">Sauvegarder mes trajets (fichier)</button>';
     if (state.confirmClear) h +='<div class="grid2"><button class="btn btn-danger" data-act="clear-yes">Tout effacer</button><button class="btn btn-sec" data-act="clear-no">Annuler</button></div>';
     else h += '<button class="btn btn-sec" data-act="clear">Effacer mes trajets</button>';
