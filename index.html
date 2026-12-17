@@ -57,6 +57,20 @@ button{font-family:inherit;color:inherit;cursor:pointer}
 .switch{width:52px;height:30px;border-radius:999px;border:0;background:#2F403B;position:relative;flex-shrink:0}
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#C9D6D0;transition:left .2s}
 .switch.on{background:#34D399}.switch.on::after{left:25px;background:#0E1513}
+.drive{display:flex;flex-direction:column;gap:14px}
+.dl,.dr{display:contents}
+.o1{order:1}.o2{order:2}.o3{order:3}.o4{order:4}.o5{order:5}.o6{order:6}.o7{order:7}.o8{order:8}
+@media (orientation: landscape) and (min-width: 700px){
+.app{max-width:none}
+.main>*:not(.drive){width:100%;max-width:760px;margin-left:auto;margin-right:auto}
+.drive{display:-webkit-box;display:grid;grid-template-columns:minmax(260px,34%) minmax(0,1fr);gap:16px;align-items:start}
+.dl,.dr{display:flex;flex-direction:column;gap:12px}
+.dr .gauge{padding:8px 6px}
+.dr #gauges{gap:8px}
+.dr .gauge svg{width:auto;height:24vh;max-height:180px;min-height:90px}
+.dr .gauge span{font-size:18px}
+.dl .big{font-size:46px}
+}
 @media (prefers-reduced-motion: reduce){.switch::after{transition:none}}
 </style>
 </head>
@@ -75,15 +89,17 @@ button{font-family:inherit;color:inherit;cursor:pointer}
 /* ===== ENGINE START ===== */
 var THRESH = {
   charge: { brake: [1.0, 2.2], accel: [0.5, 0.9], turn: [1.5, 2.5], regul: [6, 12] },
-  vide:   { brake: [1.3, 2.8], accel: [0.8, 1.3], turn: [1.5, 2.5], regul: [6, 12] }
+  vide:   { brake: [1.3, 2.8], accel: [0.8, 1.3], turn: [1.5, 2.5], regul: [6, 12] },
+  voiture: { brake: [2.0, 3.5], accel: [1.5, 2.5], turn: [2.5, 4.0], regul: [8, 15] }
 };
 var GMAX = { brake: 3.5, accel: 1.5, turn: 3.5, regul: 20 };
+var GMAX_CAR = { brake: 5, accel: 3.5, turn: 5, regul: 25 };
 var LABELS = { brake: 'Freinage', accel: 'Accélération', turn: 'Virage', regul: 'Régularité', phone: 'Téléphone manipulé' };
 var WEIGHTS = { brake: [1, 5], accel: [0.5, 4], turn: [1, 4], regul: [1, 1], phone: [3, 3] };
 
-function newTrip(load, now) {
+function newTrip(load, now, vehicle) {
   return {
-    id: 't' + now, start: now, end: now, km: 0, movingSec: 0, load: load,
+    id: 't' + now, start: now, end: now, km: 0, movingSec: 0, load: load, vehicle: vehicle || 'camion',
     counts: { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] },
     events: [], loadChanges: [], maxSpeed: 0, score: 100
   };
@@ -116,8 +132,8 @@ function Engine(opts) {
   this.stoppedSince = null; this.lastRegulCheck = 0;
   this.onEvent = null;
 }
-Engine.prototype.start = function (load, now) { this.trip = newTrip(load, now); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; };
-Engine.prototype.thr = function (type) { return THRESH[this.trip.load === 'vide' ? 'vide' : 'charge'][type]; };
+Engine.prototype.start = function (load, now, vehicle) { this.trip = newTrip(load, now, vehicle); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; };
+Engine.prototype.thr = function (type) { return THRESH[this.trip.vehicle === 'voiture' ? 'voiture' : this.trip.load === 'vide' ? 'vide' : 'charge'][type]; };
 Engine.prototype.setLoad = function (load, now) { if (!this.trip || this.trip.load === load) return; this.trip.load = load; this.trip.loadChanges.push({ t: now, load: load }); };
 
 Engine.prototype.motion = function (e, now) {
@@ -354,12 +370,13 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   document.addEventListener('touchstart', function () { if (engine.trip && engine.live.speedKmh > 15) engine.phoneHandled(Date.now()); }, { passive: true });
 
   // ---------- trip control ----------
-  function startTrip(load) {
+  function startTrip(load, vehicle) {
     var now = Date.now();
-    engine.start(load, now); state.askedStopAt = null; state.askLoad = false;
-    if (state.profile) engine.trip.truck = state.profile.camion;
+    vehicle = vehicle || 'camion';
+    engine.start(vehicle === 'voiture' ? null : load, now, vehicle); state.askedStopAt = null; state.askLoad = false;
+    if (state.profile) engine.trip.truck = vehicle === 'voiture' ? state.profile.voiture : state.profile.camion;
     startSensors();
-    say(load === 'vide' ? 'Trajet démarré, à vide. Bonne route.' : 'Trajet démarré, chargé. Bonne route.', true);
+    say(vehicle === 'voiture' ? 'Trajet en voiture démarré. Bonne route.' : load === 'vide' ? 'Trajet démarré, à vide. Bonne route.' : 'Trajet démarré, chargé. Bonne route.', true);
     tick = setInterval(loop, 1000);
     render();
   }
@@ -372,7 +389,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   }
   function loop() {
     var now = Date.now();
-    if (engine.stoppedSince && now - engine.stoppedSince > 5 * 60000 && state.askedStopAt !== engine.stoppedSince) {
+    if (engine.trip && engine.trip.vehicle !== 'voiture' && engine.stoppedSince && now - engine.stoppedSince > 5 * 60000 && state.askedStopAt !== engine.stoppedSince) {
       state.askedStopAt = engine.stoppedSince; state.askLoad = true; say('Arrêt prolongé. Ta charge a changé ?', true);
     }
     if (now - lastSave > 30000) { lastSave = now; saveCurrent(); }
@@ -510,7 +527,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   // ---------- rendering ----------
   var view = document.getElementById('view');
   function gaugeSvg(type, value) {
-    var max = GMAX[type], thr = engine.trip ? engine.thr(type) : THRESH.charge[type];
+    var max = (engine.trip && engine.trip.vehicle === 'voiture' ? GMAX_CAR : GMAX)[type], thr = engine.trip ? engine.thr(type) : THRESH.charge[type];
     var cx = 75, cy = 80, r = 52;
     function pt(th) { var a = th * Math.PI / 180; return (cx + r * Math.sin(a)).toFixed(1) + ' ' + (cy - r * Math.cos(a)).toFixed(1); }
     function th(v) { return -90 + 180 * Math.min(v, max) / max; }
@@ -535,24 +552,24 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       }
       if (!state.profile || state.editProfile) { view.innerHTML = h + renderProfileForm(); return; }
       var gl = computeProgress(allTrips()).goal;
-      h += '<div class="row"><div><span class="small muted">Salut ' + esc(state.profile.pseudo) + ' · ' + esc(state.profile.camion) + '</span><h1 class="h1">Prêt à partir</h1></div><button class="pill" data-act="settings" style="border:0;min-height:44px">Réglages</button></div>';
+      h += '<div class="row"><div><span class="small muted">Salut ' + esc(state.profile.pseudo) + ' · ' + esc([state.profile.camion, state.profile.voiture].filter(Boolean).join(' / ')) + '</span><h1 class="h1">Prêt à partir</h1></div><button class="pill" data-act="settings" style="border:0;min-height:44px">Réglages</button></div>';
       h += '<div class="card row" style="background:#1C2B27"><span><span class="h2">Objectif du jour</span><br><span class="small muted">et 3 défis bonus dans l\u2019onglet Défis</span></span><span style="font-size:30px;font-weight:700;color:#6EE7B7">' + gl + '</span></div>';
       h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Avant de démarrer</span>' +
         ['Téléphone fixé sur un support (pas posé, pas en main)', 'Écran allumé, branché au chargeur', 'Cette page reste ouverte au premier plan pendant la conduite'].map(function (x) { return '<div style="display:flex;gap:10px;align-items:flex-start;font-size:14px;color:#C9D6D0"><span class="dot" style="background:#34D399;margin-top:6px;flex-shrink:0"></span>' + x + '</div>'; }).join('') + '</div>';
-      h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Tu pars comment ?</span><div class="grid2"><button class="btn btn-main" data-act="start" data-load="charge">Chargé</button><button class="btn btn-main" data-act="start" data-load="vide">À vide</button></div><span class="small muted">L\u2019appli va demander l\u2019accès à ta position et aux capteurs de mouvement : accepte les deux.</span></div>';
+      var pf = state.profile, sb = '';
+      if (pf.camion) sb += '<span class="small muted">Camion · ' + esc(pf.camion) + '</span><div class="grid2"><button class="btn btn-main" data-act="start" data-load="charge" data-veh="camion">Chargé</button><button class="btn btn-main" data-act="start" data-load="vide" data-veh="camion">À vide</button></div>';
+      if (pf.voiture) sb += '<span class="small muted">Voiture · ' + esc(pf.voiture) + '</span><button class="btn btn-main" data-act="start" data-veh="voiture">Partir en voiture</button>';
+      h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Tu pars comment ?</span>' + sb + '<span class="small muted">L\u2019appli va demander l\u2019accès à ta position et aux capteurs de mouvement : accepte les deux.</span></div>';
       if (state.gpsErr) h += '<div class="warn">' + esc(state.gpsErr) + '</div>';
       if (state.settings) h += renderSettings();
       view.innerHTML = h; return;
     }
-    h += '<div class="row"><span style="font-size:13px;font-weight:600;letter-spacing:1px" class="muted">MODE CONDUITE</span><span id="st" class="pill"></span></div>';
-    h += '<div id="ask"></div>';
-    h += '<div class="grid2"><div class="card" style="padding:12px 14px"><span class="small muted">Vitesse</span><div class="big"><span id="spd">0</span> <span class="muted" style="font-size:14px">km/h</span></div></div><div class="card" style="padding:12px 14px"><span class="small muted">Score du trajet</span><div class="big" id="sc">100</div></div></div>';
-    h += '<div class="grid2" id="gauges"></div>';
-    h += '<div id="warn"></div>';
-    h += '<div class="grid3"><div class="card" style="padding:10px"><span class="small muted">Distance</span><div style="font-weight:700;font-size:17px" id="km">0</div></div><div class="card" style="padding:10px"><span class="small muted">Durée</span><div style="font-weight:700;font-size:17px" id="dur">0</div></div><div class="card" style="padding:10px"><span class="small muted">Brusques</span><div style="font-weight:700;font-size:17px" id="hard">0</div></div></div>';
-    h += '<div class="grid2"><button class="btn btn-sec" data-act="load" id="loadbtn"></button><button class="btn btn-sec" data-act="voice">' + (state.voice ? 'Voix : oui' : 'Voix : non') + '</button></div>';
-    if (state.confirmEnd) h += '<div class="card" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Terminer ce trajet ?</span><div class="grid2"><button class="btn btn-danger" data-act="end-yes">Terminer</button><button class="btn btn-sec" data-act="end-no">Continuer</button></div></div>';
-    else h += '<button class="btn btn-danger" data-act="end">Terminer le trajet</button>';
+    var head = '<div class="row o1"><span style="font-size:13px;font-weight:600;letter-spacing:1px" class="muted">MODE CONDUITE</span><span id="st" class="pill"></span></div><div id="ask" class="o2"></div>';
+    var spd = '<div class="grid2 o3"><div class="card" style="padding:12px 14px"><span class="small muted">Vitesse</span><div class="big"><span id="spd">0</span> <span class="muted" style="font-size:14px">km/h</span></div></div><div class="card" style="padding:12px 14px"><span class="small muted">Score du trajet</span><div class="big" id="sc">100</div></div></div>';
+    var stats = '<div class="grid3 o6"><div class="card" style="padding:10px"><span class="small muted">Distance</span><div style="font-weight:700;font-size:17px" id="km">0</div></div><div class="card" style="padding:10px"><span class="small muted">Durée</span><div style="font-weight:700;font-size:17px" id="dur">0</div></div><div class="card" style="padding:10px"><span class="small muted">Brusques</span><div style="font-weight:700;font-size:17px" id="hard">0</div></div></div>';
+    var btns = '<div class="grid2 o7"><button class="btn btn-sec" data-act="load" id="loadbtn"></button><button class="btn btn-sec" data-act="voice">' + (state.voice ? 'Voix : oui' : 'Voix : non') + '</button></div>';
+    var end = state.confirmEnd ? '<div class="card o8" style="display:flex;flex-direction:column;gap:10px"><span class="h2">Terminer ce trajet ?</span><div class="grid2"><button class="btn btn-danger" data-act="end-yes">Terminer</button><button class="btn btn-sec" data-act="end-no">Continuer</button></div></div>' : '<button class="btn btn-danger o8" data-act="end">Terminer le trajet</button>';
+    h += '<div class="drive"><div class="dl">' + head + spd + stats + btns + end + '</div><div class="dr"><div class="grid2 o4" id="gauges"></div><div id="warn" class="o5"></div></div></div>';
     view.innerHTML = h; renderDriveLive();
   }
   function renderDriveLive() {
@@ -569,8 +586,8 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     st.innerHTML = '<span class="dot" style="background:' + (state.gpsOk && engine.live.accuracy != null && engine.live.accuracy <= 35 ? '#34D399' : '#F5B544') + '"></span>' + gpsTxt;
     var stopped = engine.live.speedKmh < 5;
     var lb = document.getElementById('loadbtn');
-    lb.textContent = (t.load === 'vide' ? 'À vide' : 'Chargé') + (stopped ? ' · changer' : ' · à l\u2019arrêt');
-    lb.disabled = !stopped; lb.style.opacity = stopped ? 1 : 0.5;
+    if (t.vehicle === 'voiture') { lb.textContent = 'Voiture'; lb.disabled = true; lb.style.opacity = 0.6; }
+    else { lb.textContent = (t.load === 'vide' ? 'À vide' : 'Chargé') + (stopped ? ' · changer' : ' · à l\u2019arrêt'); lb.disabled = !stopped; lb.style.opacity = stopped ? 1 : 0.5; }
     var ask = document.getElementById('ask');
     var askHtml = state.askLoad ? '<div class="banner"><span class="h2">Arrêt de plus de 5 min</span><span class="small" style="color:#E9D9A6">Ta charge a changé ? Tu repars comment ?</span><div class="grid2"><button class="btn btn-main" data-act="setload" data-load="charge">Chargé</button><button class="btn btn-main" data-act="setload" data-load="vide">À vide</button></div></div>' : '';
     if (ask.getAttribute('data-h') !== String(state.askLoad)) { ask.innerHTML = askHtml; ask.setAttribute('data-h', String(state.askLoad)); }
@@ -583,13 +600,16 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   }
 
   function renderProfileForm() {
-    var p = state.profile || {}, first = !state.profile;
+    var p = state.pfDraft || state.profile || {}, first = !state.profile;
     return '<div class="card" style="display:flex;flex-direction:column;gap:12px">' +
       '<span class="h2">' + (first ? 'Bienvenue ! Crée ton profil' : 'Mon profil') + '</span>' +
       (first ? '<span class="small muted">Il reste sur ton téléphone. Il servira aussi plus tard pour le groupe avec tes collègues.</span>' : '') +
       '<label for="pf-pseudo" style="font-size:14px;font-weight:600">Pseudo</label><input id="pf-pseudo" maxlength="24" autocomplete="nickname" value="' + esc(p.pseudo || '') + '" placeholder="Ex. Dam\u2019s" style="min-height:48px;font-size:16px;border-radius:12px;border:1px solid #2F403B;background:#0E1513;color:#E8F0EC;padding:0 14px">' +
-      '<label for="pf-camion" style="font-size:14px;font-weight:600">Ton camion</label><input id="pf-camion" maxlength="40" list="pf-trucks" value="' + esc(p.camion || '') + '" placeholder="Marque et modèle" style="min-height:48px;font-size:16px;border-radius:12px;border:1px solid #2F403B;background:#0E1513;color:#E8F0EC;padding:0 14px">' +
+      '<label for="pf-camion" style="font-size:14px;font-weight:600">Ton camion <span class="muted" style="font-weight:400">(facultatif)</span></label><input id="pf-camion" maxlength="40" list="pf-trucks" value="' + esc(p.camion || '') + '" placeholder="Marque et modèle" style="min-height:48px;font-size:16px;border-radius:12px;border:1px solid #2F403B;background:#0E1513;color:#E8F0EC;padding:0 14px">' +
       '<datalist id="pf-trucks">' + ['Renault T 480', 'Renault T 520', 'Renault C', 'Renault D', 'Volvo FH', 'Volvo FM', 'Scania R', 'Scania S', 'DAF XF', 'DAF XG', 'Mercedes Actros', 'MAN TGX', 'Iveco S-Way'].map(function (x) { return '<option value="' + x + '">'; }).join('') + '</datalist>' +
+      '<label for="pf-voiture" style="font-size:14px;font-weight:600">Ta voiture <span class="muted" style="font-weight:400">(facultatif)</span></label><input id="pf-voiture" maxlength="40" list="pf-cars" value="' + esc(p.voiture || '') + '" placeholder="Marque et modèle" style="min-height:48px;font-size:16px;border-radius:12px;border:1px solid #2F403B;background:#0E1513;color:#E8F0EC;padding:0 14px">' +
+      '<datalist id="pf-cars">' + ['Renault Clio', 'Renault Mégane', 'Renault Master', 'Peugeot 208', 'Peugeot 308', 'Peugeot 3008', 'Citroën C3', 'Dacia Sandero', 'Dacia Duster', 'Volkswagen Golf', 'Toyota Yaris', 'Porsche Cayenne'].map(function (x) { return '<option value="' + x + '">'; }).join('') + '</datalist>' +
+      '<span class="small muted">Remplis au moins un des deux. Tu choisiras le véhicule au départ de chaque trajet.</span>' +
       (state.profileErr ? '<span class="small" style="color:#FCA5A5" role="alert">' + esc(state.profileErr) + '</span>' : '') +
       '<button class="btn btn-main" data-act="profile-save">' + (first ? 'C\u2019est parti' : 'Enregistrer') + '</button>' +
       (first ? '' : '<button class="btn btn-sec" data-act="profile-cancel">Annuler</button>') + '</div>';
@@ -600,7 +620,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     h += '<button class="btn btn-sec" data-act="profile-edit">Modifier mon profil</button>';
     h += '<div class="toggle"><span>Annonces vocales</span><button class="switch' + (state.voice ? ' on' : '') + '" data-act="voice" role="switch" aria-checked="' + state.voice + '" aria-label="Annonces vocales"></button></div>';
     h += '<div class="toggle"><span>Données de démonstration<br><span class="small muted">Pour voir les écrans avant ton premier trajet</span></span><button class="switch' + (state.demo ? ' on' : '') + '" data-act="demo" role="switch" aria-checked="' + state.demo + '" aria-label="Données de démonstration"></button></div>';
-    h += '<div class="sep"></div><span class="small muted">Seuils actuels (chargé / à vide) : freinage moyen 1,0 / 1,3 m/s², brusque 2,2 / 2,8 · accélération moyenne 0,5 / 0,8, brusque 0,9 / 1,3 · virage moyen 1,5, brusque 2,5.</span>';
+    h += '<div class="sep"></div><span class="small muted">Seuils actuels (chargé / à vide) : freinage moyen 1,0 / 1,3 m/s², brusque 2,2 / 2,8 · accélération moyenne 0,5 / 0,8, brusque 0,9 / 1,3 · virage moyen 1,5, brusque 2,5. Voiture : freinage 2,0 / 3,5 · accélération 1,5 / 2,5 · virage 2,5 / 4,0 m/s² (moyen / brusque).</span>';
     h += '<span class="small muted">' + (store.db ? 'Trajets sauvegardés dans ton compte.' : 'Trajets sauvegardés sur ce téléphone.') + '</span>';
     h += '<button class="btn btn-sec" data-act="export">Sauvegarder mes trajets (fichier)</button>';
     if (state.confirmClear) h +='<div class="grid2"><button class="btn btn-danger" data-act="clear-yes">Tout effacer</button><button class="btn btn-sec" data-act="clear-no">Annuler</button></div>';
@@ -608,13 +628,20 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     return h + '</div>';
   }
 
+  function vfTrips() { var vf = state.vf || 'tout'; return allTrips().filter(function (t) { return vf === 'tout' || (t.vehicle || 'camion') === vf; }); }
+  function vfPills() {
+    var has = {}; allTrips().forEach(function (t) { has[t.vehicle || 'camion'] = 1; });
+    if (!(has.camion && has.voiture) && !(state.profile && state.profile.camion && state.profile.voiture)) return '';
+    var vf = state.vf || 'tout';
+    return '<div class="tabs" role="tablist" aria-label="Véhicule">' + [['tout', 'Tout'], ['camion', 'Camion'], ['voiture', 'Voiture']].map(function (x) { return '<button role="tab" aria-selected="' + (vf === x[0]) + '" class="tab' + (vf === x[0] ? ' on' : '') + '" data-act="vf" data-v="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>';
+  }
   function periodTrips(p) {
     var now = Date.now(), from = p === 'jour' ? startOfDay(now) : p === 'semaine' ? startOfWeek(now) : startOfMonth(now);
-    return allTrips().filter(function (t) { return t.start >= from; });
+    return vfTrips().filter(function (t) { return t.start >= from; });
   }
   function renderScores() {
     var p = state.period, trips = periodTrips(p), a = agg(trips), h = '';
-    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : 'Tes scores') + '</span><h1 class="h1">Scores</h1></div>';
+    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : 'Tes scores') + '</span><h1 class="h1">Scores</h1></div>' + vfPills();
     h += '<div class="tabs" role="tablist">' + [['jour', 'Jour'], ['semaine', 'Semaine'], ['mois', 'Mois']].map(function (x) { return '<button role="tab" aria-selected="' + (p === x[0]) + '" class="tab' + (p === x[0] ? ' on' : '') + '" data-act="period" data-p="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>';
     if (!trips.length) { return h + '<div class="card muted" style="text-align:center;padding:28px 16px">Aucun trajet sur cette période.<br><span class="small">Lance un trajet depuis l\u2019onglet Conduite, ou active les données de démo dans les réglages.</span></div>'; }
     var circ = 2 * Math.PI * 62, dash = (a.score / 100 * circ).toFixed(1) + ' ' + circ.toFixed(1);
@@ -641,12 +668,12 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   }
 
   function renderTrips() {
-    var trips = allTrips().slice().sort(function (a, b) { return b.start - a.start; }), h = '';
+    var trips = vfTrips().slice().sort(function (a, b) { return b.start - a.start; }), h = '';
     if (state.tripOpen) {
       var t = trips.filter(function (x) { return x.id === state.tripOpen; })[0];
       if (t) {
         h += '<button class="btn btn-sec" data-act="back" style="align-self:flex-start">Retour</button>';
-        h += '<div class="card"><span class="small muted">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + ' → ' + fmtTime(t.end) + ' · ' + (t.load === 'vide' ? 'à vide' : 'chargé') + (t.truck ? ' · ' + esc(t.truck) : '') + '</span><div class="row" style="margin-top:6px"><span class="big" style="color:' + col(t.score) + '">' + t.score + '</span><span style="text-align:right"><b>' + fmtKm(t.km) + ' km</b><br><span class="small muted">' + fmtDur(t.movingSec) + ' en mouvement · max ' + Math.round(t.maxSpeed) + ' km/h</span></span></div></div>';
+        h += '<div class="card"><span class="small muted">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + ' → ' + fmtTime(t.end) + ' · ' + (t.vehicle === 'voiture' ? 'voiture' : t.load === 'vide' ? 'à vide' : 'chargé') + (t.truck ? ' · ' + esc(t.truck) : '') + '</span><div class="row" style="margin-top:6px"><span class="big" style="color:' + col(t.score) + '">' + t.score + '</span><span style="text-align:right"><b>' + fmtKm(t.km) + ' km</b><br><span class="small muted">' + fmtDur(t.movingSec) + ' en mouvement · max ' + Math.round(t.maxSpeed) + ' km/h</span></span></div></div>';
         h += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><span class="h2">Résumé</span>' + ['brake', 'accel', 'turn', 'regul', 'phone'].map(function (k) { return '<div class="row" style="font-size:14px"><span>' + (k === 'regul' ? 'Minutes irrégulières' : k === 'turn' ? 'Virages' : k === 'phone' ? 'Téléphone manipulé' : LABELS[k] + 's') + '</span><span>' + (k === 'phone' || k === 'regul' ? '<b>' + (t.counts[k][0] + t.counts[k][1]) + '</b>' : '<span style="color:#F5B544">' + t.counts[k][0] + ' moyen' + (k === 'accel' ? 'ne' : '') + (t.counts[k][0] > 1 ? 's' : '') + '</span> · <b style="color:#F87171">' + t.counts[k][1] + ' brusque' + (t.counts[k][1] > 1 ? 's' : '') + '</b>') + '</span></div>'; }).join('') + '</div>';
         var ev = t.events.slice().sort(function (a, b) { return a.t - b.t; });
         h += '<div class="card" style="display:flex;flex-direction:column;gap:2px"><span class="h2" style="margin-bottom:8px">Détail (' + ev.length + ')</span>' + (ev.length ? ev.map(function (e) {
@@ -657,7 +684,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
         return h;
       }
     }
-    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : trips.length + ' trajet' + (trips.length > 1 ? 's' : '')) + '</span><h1 class="h1">Trajets</h1></div>';
+    h += '<div><span class="small muted">' + (state.demo ? 'Données de démonstration' : trips.length + ' trajet' + (trips.length > 1 ? 's' : '')) + '</span><h1 class="h1">Trajets</h1></div>' + vfPills();
     if (!trips.length) return h + '<div class="card muted" style="text-align:center;padding:28px 16px">Pas encore de trajet enregistré.</div>';
     h += trips.slice(0, 60).map(function (t) { var hard = t.counts.brake[1] + t.counts.accel[1] + t.counts.turn[1]; return '<button class="list-item" data-act="open" data-id="' + esc(t.id) + '"><span style="font-size:22px;font-weight:700;width:44px;color:' + col(t.score) + '">' + t.score + '</span><span style="flex:1;display:flex;flex-direction:column;gap:2px"><span style="font-weight:600">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + '</span><span class="small muted">' + fmtKm(t.km) + ' km · ' + fmtDur(t.movingSec) + ' · ' + hard + ' brusque' + (hard > 1 ? 's' : '') + '</span></span><span class="muted" aria-hidden="true">›</span></button>'; }).join('');
     return h;
@@ -694,21 +721,22 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   view.addEventListener('click', function (e) {
     var b = e.target.closest('[data-act]'); if (!b) return;
     var act = b.getAttribute('data-act');
-    if (act === 'start') startTrip(b.getAttribute('data-load'));
+    if (act === 'start') startTrip(b.getAttribute('data-load'), b.getAttribute('data-veh'));
     else if (act === 'end') { state.confirmEnd = true; render(); }
     else if (act === 'end-no') { state.confirmEnd = false; render(); }
     else if (act === 'end-yes') endTrip();
-    else if (act === 'load') { if (engine.live.speedKmh < 5) { engine.setLoad(engine.trip.load === 'vide' ? 'charge' : 'vide', Date.now()); say(engine.trip.load === 'vide' ? 'À vide' : 'Chargé', true); renderDriveLive(); } }
+    else if (act === 'load') { if (engine.trip && engine.trip.vehicle !== 'voiture' && engine.live.speedKmh < 5) { engine.setLoad(engine.trip.load === 'vide' ? 'charge' : 'vide', Date.now()); say(engine.trip.load === 'vide' ? 'À vide' : 'Chargé', true); renderDriveLive(); } }
     else if (act === 'setload') { engine.setLoad(b.getAttribute('data-load'), Date.now()); state.askLoad = false; say(b.getAttribute('data-load') === 'vide' ? 'À vide, noté' : 'Chargé, noté', true); renderDriveLive(); }
     else if (act === 'profile-save') {
-      var ps = (document.getElementById('pf-pseudo').value || '').trim(), cm = (document.getElementById('pf-camion').value || '').trim();
+      var ps = (document.getElementById('pf-pseudo').value || '').trim(), cm = (document.getElementById('pf-camion').value || '').trim(), vt = (document.getElementById('pf-voiture').value || '').trim();
+      state.pfDraft = { pseudo: ps, camion: cm, voiture: vt };
       if (!ps) { state.profileErr = 'Choisis un pseudo.'; render(); return; }
-      if (!cm) { state.profileErr = 'Indique ton camion (marque et modèle).'; render(); return; }
-      state.profile = { pseudo: ps, camion: cm, created: (state.profile && state.profile.created) || Date.now() };
-      lsSet('eco_profile', state.profile); state.profileErr = ''; state.editProfile = false; state.settings = false; render();
+      if (!cm && !vt) { state.profileErr = 'Indique au moins ton camion ou ta voiture (marque et modèle).'; render(); return; }
+      state.profile = { pseudo: ps, camion: cm, voiture: vt, created: (state.profile && state.profile.created) || Date.now() };
+      lsSet('eco_profile', state.profile); state.pfDraft = null; state.profileErr = ''; state.editProfile = false; state.settings = false; render();
     }
-    else if (act === 'profile-edit') { state.editProfile = true; state.profileErr = ''; render(); window.scrollTo(0, 0); }
-    else if (act === 'profile-cancel') { state.editProfile = false; state.profileErr = ''; render(); }
+    else if (act === 'profile-edit') { state.pfDraft = null; state.editProfile = true; state.profileErr = ''; render(); window.scrollTo(0, 0); }
+    else if (act === 'profile-cancel') { state.pfDraft = null; state.editProfile = false; state.profileErr = ''; render(); }
     else if (act === 'voice') { state.voice = !state.voice; lsSet('eco_voice', state.voice); render(); }
     else if (act === 'settings') { state.settings = !state.settings; render(); }
     else if (act === 'demo') { state.demo = !state.demo; render(); }
@@ -726,6 +754,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       if (store.db && store.uid) old.forEach(function (t) { try { store.db.doc('data/users/' + store.uid + '/' + t.id).delete().catch(function () {}); } catch (x) {} });
       render();
     }
+    else if (act === 'vf') { state.vf = b.getAttribute('data-v'); render(); }
     else if (act === 'period') { state.period = b.getAttribute('data-p'); render(); }
     else if (act === 'open') { state.tripOpen = b.getAttribute('data-id'); render(); window.scrollTo(0, 0); }
     else if (act === 'back') { state.tripOpen = null; render(); }
