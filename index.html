@@ -59,15 +59,17 @@ button{font-family:inherit;color:inherit;cursor:pointer}
 .switch.on{background:#34D399}.switch.on::after{left:25px;background:#0E1513}
 .drive{display:flex;flex-direction:column;gap:14px}
 .dl,.dr{display:contents}
-.o1{order:1}.o2{order:2}.o3{order:3}.o4{order:4}.o5{order:5}.o6{order:6}.o7{order:7}.o8{order:8}
+.o1{order:1}
+#gauges>.gauge:last-child:nth-child(odd){grid-column:1 / -1}.o2{order:2}.o3{order:3}.o4{order:4}.o5{order:5}.o6{order:6}.o7{order:7}.o8{order:8}
 @media (orientation: landscape) and (min-width: 700px){
 .app{max-width:none}
 .main>*:not(.drive){width:100%;max-width:760px;margin-left:auto;margin-right:auto}
 .drive{display:-webkit-box;display:grid;grid-template-columns:minmax(260px,34%) minmax(0,1fr);gap:16px;align-items:start}
 .dl,.dr{display:flex;flex-direction:column;gap:12px}
 .dr .gauge{padding:8px 6px}
-.dr #gauges{gap:8px}
-.dr .gauge svg{width:auto;height:24vh;max-height:180px;min-height:90px}
+.dr #gauges{gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.dr #gauges>.gauge:last-child:nth-child(odd){grid-column:auto}
+.dr .gauge svg{width:100%;height:auto;max-height:30vh;min-height:80px}
 .dr .gauge span{font-size:18px}
 .dl .big{font-size:46px}
 }
@@ -87,7 +89,8 @@ button{font-family:inherit;color:inherit;cursor:pointer}
 
 <script>
 /* ===== ENGINE START ===== */
-var APP_VERSION = '1.6 · 17 déc.';
+var APP_VERSION = '1.7 · 17 déc.';
+var COAST = { charge: [-0.35, 0.05], vide: [-0.45, 0.05], voiture: [-0.6, 0.1] }; // m/s²: rolling on momentum, no throttle, no brake
 var GENTLE = { charge: 0.6, vide: 0.7, voiture: 1.2 }; // m/s²: slowing down below this = using inertia
 var THRESH = {
   charge: { brake: [1.0, 2.2], accel: [0.5, 0.9], turn: [1.5, 2.5], regul: [6, 12] },
@@ -103,7 +106,7 @@ function newTrip(load, now, vehicle) {
   return {
     id: 't' + now, start: now, end: now, km: 0, movingSec: 0, load: load, vehicle: vehicle || 'camion',
     counts: { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] },
-    events: [], loadChanges: [], maxSpeed: 0, score: 100, inG: 0, inT: 0
+    events: [], loadChanges: [], maxSpeed: 0, score: 100, inG: 0, inT: 0, coastKm: 0
   };
 }
 
@@ -126,15 +129,15 @@ function Engine(opts) {
   this.samples = [];       // {t, v(m/s)}
   this.speedHist = [];     // {t, kmh}
   this.last = null;        // last accepted fix
-  this.live = { brake: 0, accel: 0, turn: 0, regul: 0, inertie: null, speedKmh: 0, accuracy: null };
+  this.live = { brake: 0, accel: 0, turn: 0, regul: 0, decel: null, inertie: null, speedKmh: 0, accuracy: null };
   this.open = {};          // open events by type
   this.gyroYaw = null; this.gyroT = 0; this.gravity = null;
   this.pauseUntil = 0; this.lastPhoneEvt = 0;
   this.stoppedSince = null; this.lastRegulCheck = 0;
   this.onEvent = null;
-  this.sensHist = []; this.sensSm = null; this.sensT = 0; this.rawV = []; this.lastEvtT = 0; this.inHist = []; this.lastSampT = 0;
+  this.sensHist = []; this.sensSm = null; this.sensT = 0; this.rawV = []; this.lastEvtT = 0; this.inHist = []; this.lastSampT = 0; this.run = null; this.distHist = []; this.coastHist = [];
 }
-Engine.prototype.start = function (load, now, vehicle) { this.trip = newTrip(load, now, vehicle); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; this.rawV = []; this.lastEvtT = now; this.inHist = []; this.lastSampT = 0; this.live.inertie = null; };
+Engine.prototype.start = function (load, now, vehicle) { this.trip = newTrip(load, now, vehicle); this.samples = []; this.speedHist = []; this.last = null; this.open = {}; this.stoppedSince = null; this.lastRegulCheck = now; this.rawV = []; this.lastEvtT = now; this.inHist = []; this.lastSampT = 0; this.live.inertie = null; this.live.decel = null; this.run = null; this.distHist = []; this.coastHist = []; };
 Engine.prototype.thr = function (type) { return THRESH[this.trip.vehicle === 'voiture' ? 'voiture' : this.trip.load === 'vide' ? 'vide' : 'charge'][type]; };
 Engine.prototype.setLoad = function (load, now) { if (!this.trip || this.trip.load === load) return; this.trip.load = load; this.trip.loadChanges.push({ t: now, load: load }); };
 
@@ -220,13 +223,13 @@ Engine.prototype.gps = function (p, now) {
   var t = this.trip; if (!t) return;
   this.live.accuracy = p.accuracy;
   if (p.accuracy != null && p.accuracy > 25) return;
-  var v = p.speed;
+  var v = p.speed, dStep = 0;
   if (this.last) {
     var d = haversine(this.last, p), dt = (p.t - this.last.t) / 1000;
     if (dt <= 0) return;
     if (v == null || isNaN(v)) v = d / dt;
     if (d / dt > 45) return; // GPS jump
-    if (v > 0.8 || d > 3) { t.km += d / 1000; if (now - this.lastEvtT > 60000) t.cleanKm = (t.cleanKm || 0) + d / 1000; }
+    if (v > 0.8 || d > 3) { dStep = d / 1000; t.km += dStep; if (now - this.lastEvtT > 60000) t.cleanKm = (t.cleanKm || 0) + d / 1000; }
     if (v > 1.5) t.movingSec += dt;
   } else if (v == null || isNaN(v)) { v = 0; }
   // GPS heading yaw fallback
@@ -271,17 +274,38 @@ Engine.prototype.gps = function (p, now) {
     this.live.turn = lat; this.track('turn', lat, now);
   } else { this.live.turn = 0; }
 
-  // inertia over the last 10 minutes: share of speed lost gently
+  // inertia (roue libre): speed held or dropping very slowly, no throttle and no brake, for 6 s or more
+  var ck = COAST[t.vehicle === 'voiture' ? 'voiture' : t.load === 'vide' ? 'vide' : 'charge'];
+  var slowing = sl && kmh > 30 && !paused && sl.a >= ck[0] && sl.a <= -0.05;
+  var holding = sl && kmh > 30 && !paused && sl.a > -0.05 && sl.a <= ck[1];
+  if (slowing || (holding && this.run && this.run.grace < 3)) {
+    if (!this.run) this.run = { d: 0, t0: p.t, v0: v, vL: v, tL: p.t, sa: 0, n: 0, grace: 0 };
+    if (slowing) this.run.grace = 0; else this.run.grace++;
+    this.run.d += dStep; this.run.vL = v; this.run.tL = p.t; this.run.sa += sl.a; this.run.n++;
+  } else { this.endRun(); }
+  this.distHist.push({ t: p.t, d: dStep });
+  this.distHist = this.distHist.filter(function (x) { return p.t - x.t <= 600000; });
+  this.coastHist = this.coastHist.filter(function (x) { return p.t - x.t <= 600000; });
+  var wD = 0, wC = 0; this.distHist.forEach(function (x) { wD += x.d; }); this.coastHist.forEach(function (x) { wC += x.d; });
+  if (this.run && p.t - this.run.t0 >= 6000 && this.run.sa / this.run.n <= -0.06 && this.run.v0 - this.run.vL >= 1) wC += this.run.d;
+  this.live.inertie = wD >= 1.5 ? Math.min(100, wC / wD * 100) : null;
+  // deceleration over the last 10 minutes: share of speed lost gently
   this.lastSampT = p.t;
   this.inHist = this.inHist.filter(function (x) { return p.t - x.t <= 600000; });
   var iT = 0, iG = 0; this.inHist.forEach(function (x) { iT += x.l; iG += x.g; });
-  this.live.inertie = iT >= 8 ? iG / iT * 100 : null;
+  this.live.decel = iT >= 8 ? iG / iT * 100 : null;
   t.score = tripScore(t);
+};
+Engine.prototype.endRun = function () {
+  var r = this.run; this.run = null; if (!r || !this.trip) return;
+  var secs = (r.tL - r.t0) / 1000;
+  // must last 6 s and lose a little speed: rolling on momentum, not holding speed on the throttle
+  if (secs >= 6 && r.n > 0 && r.sa / r.n <= -0.06 && r.v0 - r.vL >= 1) { this.trip.coastKm = (this.trip.coastKm || 0) + r.d; this.coastHist.push({ t: r.tL, d: r.d }); }
 };
 Engine.prototype.closeAll = function (now, types) {
   var self = this; types.forEach(function (ty) { var ev = self.open[ty]; if (ev) { delete self.open[ty]; self.closeEv(ty, ev, now); } });
 };
-Engine.prototype.finish = function (now) { this.closeAll(now, ['brake', 'accel', 'turn']); var t = this.trip; t.end = now; t.km = Math.round(t.km * 100) / 100; t.score = tripScore(t); this.trip = null; return t; };
+Engine.prototype.finish = function (now) { this.closeAll(now, ['brake', 'accel', 'turn']); this.endRun(); var t = this.trip; t.end = now; t.km = Math.round(t.km * 100) / 100; t.score = tripScore(t); this.trip = null; return t; };
 Engine.prototype.level = function (type, value) {
   var thr = this.trip ? this.thr(type) : THRESH.charge[type];
   return value >= thr[1] ? 2 : (value >= thr[0] ? 1 : 0);
@@ -425,10 +449,10 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   function allTrips() { return state.demo ? demoTrips() : state.trips; }
   function agg(trips) {
     var km = 0, sec = 0, w = 0, inG = 0, inT = 0, c = { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] };
-    trips.forEach(function (t) { inG += t.inG || 0; inT += t.inT || 0; });
+    var coast = 0; trips.forEach(function (t) { inG += t.inG || 0; inT += t.inT || 0; coast += t.coastKm || 0; });
     trips.forEach(function (t) { var k = Math.max(t.km, 0.5); km += t.km; sec += t.movingSec; w += t.score * k; for (var x in c) { c[x][0] += t.counts[x][0]; c[x][1] += t.counts[x][1]; } });
     var kw = trips.reduce(function (s, t) { return s + Math.max(t.km, 0.5); }, 0);
-    return { km: km, sec: sec, score: trips.length ? Math.round(w / kw) : null, counts: c, n: trips.length, inG: inG, inT: inT };
+    return { km: km, sec: sec, score: trips.length ? Math.round(w / kw) : null, counts: c, n: trips.length, inG: inG, inT: inT, coastKm: coast };
   }
   function byDay(trips) { var m = {}; trips.forEach(function (t) { var k = dayKey(t.start); (m[k] = m[k] || []).push(t); }); return m; }
   function fmtDur(sec) { var h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60); return h ? h + 'h' + (m < 10 ? '0' : '') + m : m + ' min'; }
@@ -445,12 +469,13 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     { id: 'brakeM', n: 'Freinages en douceur', d: 'Moins de 3 freinages moyens / 100 km', test: function (a) { var v = per100(a.counts.brake[0], a.km); return { ok: v < 3, broken: false, v: v.toFixed(1).replace('.', ',') + ' / 100 km' }; } },
     { id: 'accel', n: 'Accélérations douces', d: 'Moins de 2 accélérations moyennes ou brusques / 100 km', test: function (a) { var v = per100(a.counts.accel[0] + a.counts.accel[1], a.km); return { ok: v < 2, broken: false, v: v.toFixed(1).replace('.', ',') + ' / 100 km' }; } },
     { id: 'turn', n: 'Virages propres', d: 'Aucun virage brusque sur la journée', test: function (a) { return { ok: a.counts.turn[1] === 0, broken: a.counts.turn[1] > 0 }; } },
-    { id: 'inertie', n: 'Roi de l\u2019inertie', d: 'Au moins 70 % des ralentissements faits en douceur', test: function (a) { var pc = a.inT >= 20 ? a.inG / a.inT * 100 : null; return { ok: pc != null && pc >= 70, broken: false, v: pc != null ? 'Inertie : ' + Math.round(pc) + ' %' : '' }; } },
+    { id: 'coast', n: 'Roi de l\u2019inertie', d: 'Au moins 15 % de la distance en roue libre', test: function (a) { var pc = a.km >= 5 ? (a.coastKm || 0) / a.km * 100 : null; return { ok: pc != null && pc >= 15, broken: false, v: pc != null ? 'Inertie : ' + Math.round(pc) + ' %' : '' }; } },
+    { id: 'decel', n: 'Décélération en douceur', d: 'Au moins 70 % des ralentissements faits sans freiner', test: function (a) { var pc = a.inT >= 20 ? a.inG / a.inT * 100 : null; return { ok: pc != null && pc >= 70, broken: false, v: pc != null ? 'Décélération : ' + Math.round(pc) + ' %' : '' }; } },
     { id: 'phone', n: 'Mains libres', d: 'Ne pas toucher au téléphone en roulant', test: function (a) { var n = a.counts.phone[0] + a.counts.phone[1]; return { ok: n === 0, broken: n > 0 }; } },
     { id: 'plus5', n: 'Objectif +5', d: 'Faire au moins 5 points de plus que l\u2019objectif', test: function (a, goal) { return { ok: a.score != null && a.score >= goal + 5, broken: false, v: a.score != null ? 'Score : ' + a.score + ' / ' + (goal + 5) : '' }; } }
   ];
   var BONUS_KM = 30, BONUS_XP = 40, GOAL_XP = 30;
-  function emptyAgg() { return { km: 0, sec: 0, score: null, counts: { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] }, n: 0, inG: 0, inT: 0 }; }
+  function emptyAgg() { return { km: 0, sec: 0, score: null, counts: { brake: [0, 0], accel: [0, 0], turn: [0, 0], regul: [0, 0], phone: [0, 0] }, n: 0, inG: 0, inT: 0, coastKm: 0 }; }
   function goalFrom(prior) {
     var last = prior.filter(function (d) { return d.km >= 20; }).slice(-7);
     if (!last.length) return 75;
@@ -536,7 +561,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
           t.counts[ty] = [m, b];
         });
         t.events.sort(function (a, b) { return a.t - b.t; });
-        t.inT = Math.round(km * 1.5); t.inG = Math.round(t.inT * (0.45 + skill * 0.4)); t.score = tripScore(t); t.id = 'demo' + st; t.maxSpeed = 80 + Math.round(rnd() * 10);
+        t.inT = Math.round(km * 1.5); t.inG = Math.round(t.inT * (0.45 + skill * 0.4)); t.coastKm = Math.round(km * (0.05 + skill * 0.12) * 10) / 10; t.score = tripScore(t); t.id = 'demo' + st; t.maxSpeed = 80 + Math.round(rnd() * 10);
         if (t.end < now) out.push(t);
       }
     }
@@ -555,20 +580,21 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     return '<svg width="150" height="90" viewBox="0 0 150 90" aria-hidden="true">' + arc(-90, a1 - 1, COLORS[0]) + arc(a1 + 1, a2 - 1, COLORS[1]) + arc(a2 + 1, 90, COLORS[2]) +
       '<line x1="75" y1="80" x2="75" y2="30" stroke="#E8F0EC" stroke-width="4" stroke-linecap="round" transform="rotate(' + ang.toFixed(1) + ' 75 80)"/><circle cx="75" cy="80" r="7" fill="#E8F0EC"/></svg>';
   }
-  function gaugeInertie() {
-    var v = engine.live.inertie, has = v != null, val = has ? v : 0;
+  function gaugePct(title, v, lo, hi, unitTxt, waitTxt, max) {
+    max = max || 100; var has = v != null, val = has ? v : 0;
     var cx = 75, cy = 80, r = 52;
     function pt(th) { var a = th * Math.PI / 180; return (cx + r * Math.sin(a)).toFixed(1) + ' ' + (cy - r * Math.cos(a)).toFixed(1); }
-    function th(x) { return -90 + 180 * Math.min(x, 100) / 100; }
+    function th(x) { return -90 + 180 * Math.min(x, max) / max; }
     function arc(a, b, c) { return '<path d="M' + pt(a) + ' A' + r + ' ' + r + ' 0 0 1 ' + pt(b) + '" fill="none" stroke="' + c + '" stroke-width="14"/>'; }
-    var lvl = !has ? -1 : val >= 70 ? 0 : val >= 40 ? 1 : 2, word = ['Bonne', 'Moyenne', 'Faible'][lvl] || 'En attente';
-    var svg = '<svg width="150" height="90" viewBox="0 0 150 90" aria-hidden="true">' + arc(-90, th(40) - 1, COLORS[2]) + arc(th(40) + 1, th(70) - 1, COLORS[1]) + arc(th(70) + 1, 90, COLORS[0]) +
+    var lvl = !has ? -1 : val >= hi ? 0 : val >= lo ? 1 : 2, word = ['Bonne', 'Moyenne', 'Faible'][lvl] || 'En attente';
+    var svg = '<svg width="150" height="90" viewBox="0 0 150 90" aria-hidden="true">' + arc(-90, th(lo) - 1, COLORS[2]) + arc(th(lo) + 1, th(hi) - 1, COLORS[1]) + arc(th(hi) + 1, 90, COLORS[0]) +
       (has ? '<line x1="75" y1="80" x2="75" y2="30" stroke="#E8F0EC" stroke-width="4" stroke-linecap="round" transform="rotate(' + th(val).toFixed(1) + ' 75 80)"/>' : '') + '<circle cx="75" cy="80" r="7" fill="#E8F0EC"/></svg>';
-    return '<div class="gauge" role="img" aria-label="Inertie : ' + word + '"><span style="font-size:14px;font-weight:600">Inertie</span>' + svg +
-      '<span style="font-size:16px;font-weight:700;color:' + (has ? COLORS[lvl] : '#9FB3AB') + '">' + word + '</span><span class="small muted">' + (has ? Math.round(val) + ' % en douceur' : 'au prochain ralentissement') + '</span></div>';
+    return '<div class="gauge" role="img" aria-label="' + title + ' : ' + word + '"><span style="font-size:14px;font-weight:600">' + title + '</span>' + svg +
+      '<span style="font-size:16px;font-weight:700;color:' + (has ? COLORS[lvl] : '#9FB3AB') + '">' + word + '</span><span class="small muted">' + (has ? Math.round(val) + ' % ' + unitTxt : waitTxt) + '</span></div>';
   }
   function gaugeCard(type) {
-    if (type === 'inertie') return gaugeInertie();
+    if (type === 'decel') return gaugePct('Décélération', engine.live.decel, 40, 70, 'sans freiner', 'au prochain ralentissement');
+    if (type === 'inertie') return gaugePct('Inertie', engine.live.inertie, 7, 15, 'en roue libre', 'après 1,5 km roulé', 40);
     var v = engine.live[type] || 0, lvl = engine.level(type, v);
     var unit = type === 'regul' ? ' km/h/min' : ' m/s²';
     var title = type === 'regul' ? 'Régularité' : type === 'turn' ? 'Virages' : LABELS[type];
@@ -607,7 +633,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
   function renderDriveLive() {
     var t = engine.trip; if (!t) return;
     var g = document.getElementById('gauges'); if (!g) return;
-    g.innerHTML = ['brake', 'accel', 'turn', 'inertie'].map(gaugeCard).join('');
+    g.innerHTML = ['brake', 'accel', 'turn', 'decel', 'inertie'].map(gaugeCard).join('');
     document.getElementById('spd').textContent = Math.round(engine.live.speedKmh);
     var sc = document.getElementById('sc'); sc.textContent = t.score; sc.style.color = col(t.score);
     var rp = tripRecoveredPts(t), rc = document.getElementById('rec'); if (rc) rc.textContent = rp > 0 ? '+' + rp + ' pts récupérés' : '';
@@ -654,7 +680,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     h += '<div class="toggle"><span>Annonces vocales</span><button class="switch' + (state.voice ? ' on' : '') + '" data-act="voice" role="switch" aria-checked="' + state.voice + '" aria-label="Annonces vocales"></button></div>';
     h += '<div class="toggle"><span>Données de démonstration<br><span class="small muted">Pour voir les écrans avant ton premier trajet</span></span><button class="switch' + (state.demo ? ' on' : '') + '" data-act="demo" role="switch" aria-checked="' + state.demo + '" aria-label="Données de démonstration"></button></div>';
     h += '<div class="sep"></div><span class="small muted">Seuils actuels (chargé / à vide) : freinage moyen 1,0 / 1,3 m/s², brusque 2,2 / 2,8 · accélération moyenne 0,5 / 0,8, brusque 0,9 / 1,3 · virage moyen 1,5, brusque 2,5. Voiture : freinage 2,0 / 3,5 · accélération 1,5 / 2,5 · virage 2,5 / 4,0 m/s² (moyen / brusque).</span>';
-    h += '<span class="small muted">Inertie : un ralentissement compte « en douceur » sous 0,6 m/s² (camion chargé), 0,7 (à vide) ou 1,2 (voiture).</span>';
+    h += '<span class="small muted">Décélération : un ralentissement compte « sans freiner » sous 0,6 m/s² (camion chargé), 0,7 (à vide) ou 1,2 (voiture). Inertie : roue libre au-dessus de 30 km/h pendant 6 s ou plus, la vitesse baissant très doucement (moins de 0,35 m/s² en camion chargé).</span>';
     h += '<span class="small muted">Récupération : chaque km roulé sans action brusque fait regagner des points, jusqu\u2019à la moitié des points perdus sur le trajet.</span>';
     h += '<span class="small muted">' + (store.db ? 'Trajets sauvegardés dans ton compte.' : 'Trajets sauvegardés sur ce téléphone.') + ' Version ' + APP_VERSION + '</span>';
     h += '<button class="btn btn-sec" data-act="export">Sauvegarder mes trajets (fichier)</button>';
@@ -683,8 +709,9 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
     h += '<div class="card" style="display:flex;flex-direction:column;align-items:center;gap:8px"><div style="position:relative;width:160px;height:160px"><svg width="160" height="160" viewBox="0 0 160 160" aria-hidden="true"><circle cx="80" cy="80" r="62" fill="none" stroke="#24322E" stroke-width="13"/><circle cx="80" cy="80" r="62" fill="none" stroke="' + col(a.score) + '" stroke-width="13" stroke-linecap="round" stroke-dasharray="' + dash + '" transform="rotate(-90 80 80)"/></svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center"><span style="font-size:48px;font-weight:700;line-height:1">' + a.score + '</span><span class="small muted">sur 100</span></div></div><span style="font-weight:600;color:' + col(a.score) + '">' + (a.score >= 80 ? 'Très bonne conduite' : a.score >= 65 ? 'Bonne conduite, encore de la marge' : 'À améliorer') + '</span></div>';
     h += '<div class="grid3"><div class="card" style="padding:12px"><span class="small muted">Distance</span><div style="font-weight:700;font-size:18px">' + fmtKm(a.km) + '</div><span class="small muted">km</span></div><div class="card" style="padding:12px"><span class="small muted">Conduite</span><div style="font-weight:700;font-size:18px">' + fmtDur(a.sec) + '</div><span class="small muted">en mouvement</span></div><div class="card" style="padding:12px"><span class="small muted">Trajets</span><div style="font-weight:700;font-size:18px">' + a.n + '</div><span class="small muted">enregistrés</span></div></div>';
     var per100 = function (n) { return a.km > 0 ? (n / Math.max(a.km, 1) * 100) : 0; };
-    var inP = a.inT >= 8 ? Math.round(a.inG / a.inT * 100) : null;
-    h += '<div class="card" style="display:flex;flex-direction:column;gap:6px"><div class="row"><span class="h2">Inertie</span><span style="font-size:24px;font-weight:700;color:' + (inP == null ? '#9FB3AB' : COLORS[inP >= 70 ? 0 : inP >= 40 ? 1 : 2]) + '">' + (inP == null ? '–' : inP + ' %') + '</span></div><div class="bar"><div style="width:' + (inP == null ? 2 : Math.max(2, inP)) + '%;background:' + (inP == null ? '#24322E' : COLORS[inP >= 70 ? 0 : inP >= 40 ? 1 : 2]) + '"></div></div><span class="small muted">Part de tes ralentissements faits en douceur, en laissant rouler. Objectif : 70 % ou plus.</span></div>';
+    var inP = a.inT >= 8 ? Math.round(a.inG / a.inT * 100) : null, coP = a.km >= 2 ? Math.round((a.coastKm || 0) / a.km * 100) : null;
+    var pcard = function (title, v, lo, hi, txt) { var c = v == null ? '#9FB3AB' : COLORS[v >= hi ? 0 : v >= lo ? 1 : 2]; return '<div class="card" style="display:flex;flex-direction:column;gap:6px"><div class="row"><span class="h2">' + title + '</span><span style="font-size:24px;font-weight:700;color:' + c + '">' + (v == null ? '–' : v + ' %') + '</span></div><div class="bar"><div style="width:' + (v == null ? 2 : Math.max(2, v)) + '%;background:' + (v == null ? '#24322E' : c) + '"></div></div><span class="small muted">' + txt + '</span></div>'; };
+    h += '<div class="grid2" style="align-items:stretch">' + pcard('Inertie', coP, 7, 15, 'Distance parcourue en roue libre, sans accélérer ni freiner. Objectif : 15 % ou plus.') + pcard('Décélération', inP, 40, 70, 'Ralentissements faits sans freiner (poids, filet de ralentisseur). Objectif : 70 % ou plus.') + '</div>';
     h += '<div class="card" style="display:flex;flex-direction:column;gap:12px"><span class="h2">Pour 100 km</span>' + ['brake', 'accel', 'turn', 'phone'].map(function (k) {
       var hard = per100(a.counts[k][1]), mid = per100(a.counts[k][0]);
       var v = k === 'phone' ? mid + hard : hard, ref = k === 'phone' ? 2 : 3, pct = Math.min(100, v / ref * 100);
@@ -711,7 +738,7 @@ if (typeof module !== 'undefined') module.exports = { Engine: Engine, tripScore:
       if (t) {
         h += '<button class="btn btn-sec" data-act="back" style="align-self:flex-start">Retour</button>';
         h += '<div class="card"><span class="small muted">' + fmtDate(t.start) + ' · ' + fmtTime(t.start) + ' → ' + fmtTime(t.end) + ' · ' + (t.vehicle === 'voiture' ? 'voiture' : t.load === 'vide' ? 'à vide' : 'chargé') + (t.truck ? ' · ' + esc(t.truck) : '') + '</span><div class="row" style="margin-top:6px"><span class="big" style="color:' + col(t.score) + '">' + t.score + '</span><span style="text-align:right"><b>' + fmtKm(t.km) + ' km</b><br><span class="small muted">' + fmtDur(t.movingSec) + ' en mouvement · max ' + Math.round(t.maxSpeed) + ' km/h</span></span></div></div>';
-        h += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><span class="h2">Résumé</span>' + '<div class="row" style="font-size:14px"><span>Inertie</span><b style="color:' + (t.inT >= 8 ? COLORS[t.inG / t.inT >= 0.7 ? 0 : t.inG / t.inT >= 0.4 ? 1 : 2] : '#9FB3AB') + '">' + (t.inT >= 8 ? Math.round(t.inG / t.inT * 100) + ' % en douceur' : '–') + '</b></div>' + ['brake', 'accel', 'turn', 'phone'].map(function (k) { return '<div class="row" style="font-size:14px"><span>' + (k === 'regul' ? 'Minutes irrégulières' : k === 'turn' ? 'Virages' : k === 'phone' ? 'Téléphone manipulé' : LABELS[k] + 's') + '</span><span>' + (k === 'phone' || k === 'regul' ? '<b>' + (t.counts[k][0] + t.counts[k][1]) + '</b>' : '<span style="color:#F5B544">' + t.counts[k][0] + ' moyen' + (k === 'accel' ? 'ne' : '') + (t.counts[k][0] > 1 ? 's' : '') + '</span> · <b style="color:#F87171">' + t.counts[k][1] + ' brusque' + (t.counts[k][1] > 1 ? 's' : '') + '</b>') + '</span></div>'; }).join('') + '</div>';
+        h += '<div class="card" style="display:flex;flex-direction:column;gap:8px"><span class="h2">Résumé</span>' + '<div class="row" style="font-size:14px"><span>Inertie (roue libre)</span><b>' + (t.km >= 1 ? Math.round((t.coastKm || 0) / t.km * 100) + ' % de la distance' : '–') + '</b></div>' + '<div class="row" style="font-size:14px"><span>Décélération</span><b style="color:' + (t.inT >= 8 ? COLORS[t.inG / t.inT >= 0.7 ? 0 : t.inG / t.inT >= 0.4 ? 1 : 2] : '#9FB3AB') + '">' + (t.inT >= 8 ? Math.round(t.inG / t.inT * 100) + ' % sans freiner' : '–') + '</b></div>' + ['brake', 'accel', 'turn', 'phone'].map(function (k) { return '<div class="row" style="font-size:14px"><span>' + (k === 'regul' ? 'Minutes irrégulières' : k === 'turn' ? 'Virages' : k === 'phone' ? 'Téléphone manipulé' : LABELS[k] + 's') + '</span><span>' + (k === 'phone' || k === 'regul' ? '<b>' + (t.counts[k][0] + t.counts[k][1]) + '</b>' : '<span style="color:#F5B544">' + t.counts[k][0] + ' moyen' + (k === 'accel' ? 'ne' : '') + (t.counts[k][0] > 1 ? 's' : '') + '</span> · <b style="color:#F87171">' + t.counts[k][1] + ' brusque' + (t.counts[k][1] > 1 ? 's' : '') + '</b>') + '</span></div>'; }).join('') + '</div>';
         var ev = t.events.slice().sort(function (a, b) { return a.t - b.t; });
         h += '<div class="card" style="display:flex;flex-direction:column;gap:2px"><span class="h2" style="margin-bottom:8px">Détail (' + ev.length + ')</span>' + (ev.length ? ev.map(function (e) {
           var lv = e.type === 'phone' ? 1 : e.level, c = lv === 1 ? '#F87171' : '#F5B544';
